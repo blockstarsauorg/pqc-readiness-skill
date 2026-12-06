@@ -1,0 +1,66 @@
+{
+  "report_title": "Post-Quantum Readiness: Demo Shop",
+  "organization": "Demo Shop Ltd (sample data)",
+  "transition_plan_owner": "Platform team",
+  "data_lifetime": "Customer records and order history: 7 years",
+  "priority_systems": [
+    {
+      "name": "Public API",
+      "reason": "Internet-facing; carries customer data",
+      "paths": [
+        "deploy/**",
+        "svc/**"
+      ]
+    },
+    {
+      "name": "SMS gateway link",
+      "reason": "Carries phone numbers and message text"
+    }
+  ],
+  "dismissed": [
+    {
+      "file": "src/auth.js",
+      "rule": "md5",
+      "reason": "MD5 is used for a cache key here, not for security."
+    }
+  ],
+  "external_systems": [
+    {
+      "area": "Wi-Fi",
+      "status": "Out of scope",
+      "note": "Office network is managed separately."
+    },
+    {
+      "area": "Identity provider",
+      "status": "Unverified",
+      "note": "Waiting for the vendor's roadmap."
+    }
+  ],
+  "mitigation": [
+    {
+      "system": "SMS gateway",
+      "owner": "Platform team",
+      "algorithm": "No TLS (plain HTTP)",
+      "criticality": "High: all outbound SMS",
+      "interim": "None acceptable",
+      "path": "Move to HTTPS, then rotate the gateway password",
+      "milestone": "2027-01-15",
+      "status": "Open"
+    }
+  ],
+  "certificate_issuers": [
+    {
+      "issuer": "Let's Encrypt",
+      "used_for": "Public website and API",
+      "pqc_status": "No post-quantum certificates yet; tracking the roadmap"
+    }
+  ],
+  "isolation": "The legacy SMS gateway accepts connections only from the API servers.",
+  "detection": "Web server logs record the TLS version and key-exchange group; reviewed monthly.",
+  "asset_owners": [
+    {
+      "asset": "Release signing (ci/release.sh)",
+      "owner": "Platform team"
+    }
+  ]
+}

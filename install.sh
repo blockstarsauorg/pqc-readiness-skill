@@ -23,7 +23,7 @@
 # into a temporary directory first. Set PQC_SKILL_REPO to install from a fork.
 set -euo pipefail
 
-REPO_URL="${PQC_SKILL_REPO:-https://github.com/blockstarsau/pqc-readiness-skill.git}"
+REPO_URL="${PQC_SKILL_REPO:-https://github.com/blockstarsauorg/pqc-readiness-skill.git}"
 SKILL_NAME="pqc-readiness"
 TARGETS="claude"
 PROJECT=""

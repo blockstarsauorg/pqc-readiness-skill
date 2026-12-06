@@ -73,7 +73,7 @@ Two profiles are available:
 Clone the repository, then install for the tool you use:
 
 ```bash
-git clone https://github.com/blockstarsau/pqc-readiness-skill.git
+git clone https://github.com/blockstarsauorg/pqc-readiness-skill.git
 cd pqc-readiness-skill
 ./install.sh                      # Claude Code
 ./install.sh --target agents      # OpenAI Codex CLI and Gemini CLI
@@ -106,7 +106,7 @@ Notes:
 Inside Claude Code you can install it as a plugin instead, and get updates through the plugin system:
 
 ```
-/plugin marketplace add blockstarsau/pqc-readiness-skill
+/plugin marketplace add blockstarsauorg/pqc-readiness-skill
 /plugin install pqc-readiness@pqc-readiness-skill
 ```
 

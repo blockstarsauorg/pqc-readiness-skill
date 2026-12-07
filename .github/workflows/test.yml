@@ -16,6 +16,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.9", "3.11", "3.13"]
+        exclude:
+          # Python 3.9 is not provided for the current Ubuntu runner image.
+          # The 3.9 minimum is still covered by the macOS job.
+          - os: ubuntu-latest
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

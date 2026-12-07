@@ -57,6 +57,7 @@ reworded from one report to the next, so two reports can be compared row by row.
 | 1. Result | One of ACTION REQUIRED, PLAN REQUIRED, NO ISSUES FOUND IN CHECKS RUN; counts per severity; checks passed |
 | 2. Checklist | All 27 checks, grouped under the advisory's six steps: what is checked, result, detail |
 | 3. Findings | Numbered (F-001 …), worst first, priority systems first within a severity: severity, step, priority system, finding, location, one-line fix |
+| 3.1 What to do | One row per kind of problem found: the findings it covers, two to four plain steps, and how to confirm the fix. Fixed text from a catalogue in the script |
 | 4. Inventory | 4.1 algorithms by purpose; 4.2 algorithms the advisory names; 4.3 components and versions |
 | 5. Mitigation plan | From the context file |
 | 6. Advisory requirements | Every statement in the advisory, with a reference number and a status |
@@ -75,6 +76,10 @@ Fixed vocabulary:
   no evidence recorded), *Built in*, *Not run*. The Evidence column says where the answer comes
   from: checklist numbers, a context key, or the evidence text the owner supplied.
 - **Fix:** one fixed line, chosen by check, severity and protocol. The report contains no free-form advice.
+
+Section 3.1 is the guidance for the reader: what to do about each kind of problem, in plain steps.
+It is the same wording every time. When the user wants a change made for them, they name the
+finding ("fix F-002") and you make that change following "Applying fixes" in SKILL.md.
 
 The report has no narrative text. Do not add any: explanations belong in your chat reply, and
 facts belong in the context file.

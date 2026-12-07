@@ -1044,7 +1044,7 @@ class ReportTest(unittest.TestCase):
 
     def test_template_is_fixed(self):
         """Same sections, in the same order, whether or not there is anything to report."""
-        sections = ["1. Result", "2. Checklist", "3. Findings", "4. Inventory", "4.1 Algorithms by purpose",
+        sections = ["1. Result", "2. Checklist", "3. Findings", "3.1 What to do", "4. Inventory", "4.1 Algorithms by purpose",
                     "4.2 Algorithms named by the advisory", "4.3 Components", "5. Mitigation plan",
                     "6. Advisory requirements", "7. Context", "8. Set aside after review"]
         _, clean_scan = run_scan(os.path.join(self.tmp, "clean"))
@@ -1061,6 +1061,31 @@ class ReportTest(unittest.TestCase):
         # the checklist always has every check, numbered the same way
         self.assertEqual(clean_md.count("\n| 27 | "), 1)
         self.assertEqual(self.md.count("\n| 27 | "), 1)
+
+    def test_every_finding_has_plain_guidance(self):
+        p = self.model["projects"][0]
+        guided = {i for g in p["guide"] for i in g["ids"]}
+        self.assertEqual(guided, {f["id"] for f in p["findings_list"]})       # no finding is left without guidance
+        for g in p["guide"]:
+            self.assertTrue(2 <= len(g["steps"]) <= 4, g["problem"])          # short enough to follow
+            self.assertTrue(g["verify"])
+            self.assertTrue(all(len(step) <= 170 for step in g["steps"]), g["problem"])
+        # one row per kind of problem, in the order the findings appear
+        self.assertEqual(len({g["problem"] for g in p["guide"]}), len(p["guide"]))
+        first = p["findings_list"][0]["id"]
+        self.assertIn(first, p["guide"][0]["ids"])
+        # every check that can produce a finding has guidance and a fix line
+        skip = {"coverage", "inventory", "named", "open_items"}
+        for c in self.br.CHECKS:
+            if c["key"] not in skip:
+                self.assertIn(c["key"], self.br.GUIDE, c["key"])
+                self.assertIn(c["key"], self.br.FIX, c["key"])
+        for text in ("3.1 What to do", "Then check", "fix F-001"):
+            self.assertIn(text, self.html)
+            self.assertIn(text, self.md)
+        _, clean_scan = run_scan(os.path.join(self.tmp, "clean"))
+        clean = self.br.build_model(clean_scan, None, None, {})["projects"][0]
+        self.assertEqual(clean["guide"], [])                                  # nothing found, nothing to do
 
     def test_findings_are_numbered_and_have_a_fix(self):
         fl = self.model["projects"][0]["findings_list"]

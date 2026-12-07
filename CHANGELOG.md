@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0 (2026-12-07)
+
+- Report: new section 3.1 "What to do". For each kind of problem found it lists the findings it
+  covers, two to four plain steps, and how to confirm the fix. The wording is fixed, so the same
+  problem always gets the same guidance. Every finding is covered.
+- The skill's instructions say how to act on "fix F-002" style requests using that section.
+
 ## 1.6.0 (2026-12-07)
 
 Fixes from a second independent review (of 1.5.0). Each has a regression test.

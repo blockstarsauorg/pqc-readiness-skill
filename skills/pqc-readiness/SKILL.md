@@ -235,8 +235,9 @@ and its numbers from run to run, which makes two scans impossible to compare.
    live checks were run.
 3. This writes `PQC_READINESS_REPORT.html` (the one to read and share) and `.md` (for reviews and
    diffs). The report is a fixed template: a result line, a checklist of all 27 checks, numbered
-   findings with a location and a one-line fix, the inventory, the mitigation plan, and the
-   advisory's requirements with a status each. It has no narrative text; do not add any.
+   findings with a location and a one-line fix, a "What to do" table with plain steps for each
+   kind of problem, the inventory, the mitigation plan, and the advisory's requirements with a
+   status each. It has no narrative text; do not add any.
 4. If the report is wrong or incomplete, change the context file or re-run the scan, then build
    again. Recommend committing `context.json`.
 
@@ -245,6 +246,10 @@ five findings by ID as the report lists them, any requirement marked Input neede
 paths. Do not paraphrase the findings.
 
 ## Applying fixes (only when the user asks)
+
+The report's section 3.1 tells the reader what to do for each kind of problem. When the user asks
+you to do it ("fix F-002", "fix the TLS findings"), look up those findings in section 3, follow the
+steps in 3.1 for that problem, and use the detailed examples in the reference files.
 
 - Work one action at a time, in small reviewable changes. Validate config changes (`nginx -t`,
   `sshd -t`, `haproxy -c`) and re-probe after deployment. Run the project's tests after library

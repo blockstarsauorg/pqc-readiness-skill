@@ -4,9 +4,9 @@ Reference: NSA Cybersecurity Advisory PP-26-4956, "Immediate Actions to Push Tow
 
 | Field | Value |
 |---|---|
-| Report ID | 201f7fa454dc |
+| Report ID | 323cca1bc386 |
 | Profile | Commercial (NIST) |
-| Tool version | 1.6.0 |
+| Tool version | 1.7.0 |
 | End-of-life judged as of | date of scan |
 
 | Field | Value |
@@ -98,6 +98,28 @@ Reference: NSA Cybersecurity Advisory PP-26-4956, "Immediate Actions to Push Tow
 | F-030 | Low | 2 | - | Plaintext http:// to internal host 10.0.4.12 | src/config.ts:7 | Use the encrypted scheme (https, rediss, amqps, tls=true). |
 | F-031 | Low | 2 | - | Plaintext http:// to internal host api | src/config.ts:4 | Use the encrypted scheme (https, rediss, amqps, tls=true). |
 | F-032 | Low | 5 | - | node >=16 | package.json | Upgrade to a supported release whose TLS library has ML-KEM (OpenSSL 3.5+, Go 1.24+). |
+
+### 3.1 What to do
+
+| Problem | Findings | What to do | Then check |
+|---|---|---|---|
+| Old TLS and SSL versions | F-001, F-002 | 1. In the file shown, allow only TLS 1.2 and TLS 1.3. In nginx: ssl_protocols TLSv1.2 TLSv1.3; 2. In code, set the minimum version to TLS 1.2 and do not cap the maximum below TLS 1.3. 3. Reload or redeploy the server. | Run the probe on the server address. TLS 1.0 and 1.1 must not be accepted. |
+| Weak TLS cipher settings | F-003, F-008 | 1. Remove the suites named in the finding: 3DES, RC4, NULL, export, and any suite without ECDHE. 2. Keep ECDHE suites with AES-GCM or ChaCha20 only. 3. Reload or redeploy the server. | Run the probe. No broken cipher or RSA key transport should be accepted. |
+| Private keys in the repository | F-004, F-015 | 1. Treat the key as leaked: create a new one and replace it everywhere it is used. 2. Delete the file from the repository and from its history. 3. Keep keys in a secret manager or the hosting provider's secret settings. 4. If it is only a test key, list it under dismissed in the context file with the reason. | Scan again. |
+| Digital signatures in code | F-005, F-026, F-027, F-028 | 1. RSA below 2048 bits or DSA: create a new key (RSA-3072 or P-384) and replace it now. 2. Otherwise no urgent change. List every place that verifies these signatures, so all sides can switch together. 3. Move to ML-DSA when your library supports it. | Scan again. |
+| Post-quantum key exchange settings | F-006, F-007, F-019 | 1. Simplest: delete the line that lists curves or groups, so the library's own default applies. 2. If the list must stay, put X25519MLKEM768 first (strict profile: MLKEM1024) and remove weak curves. 3. Reload or redeploy the server. | Run the probe. X25519MLKEM768 should appear under PQ groups. |
+| SSH key exchange | F-009 | 1. Update OpenSSH to 9.9 or newer. 2. In sshd_config, remove the KexAlgorithms line or put mlkem768x25519-sha256 first. Remove anything marked broken. 3. Test with sshd -t, then restart the SSH service. | Run the probe on ssh://host. It should list a PQ hybrid key exchange. |
+| Cryptography libraries | F-010, F-024 | 1. Replace libraries marked abandoned or discontinued. 2. Update the others to their current versions. 3. Run the tests. | Scan again. |
+| Connections with no encryption | F-011, F-012, F-013, F-030, F-031 | 1. Change the address to its secure form: http to https, redis to rediss, amqp to amqps, ldap to ldaps. For MongoDB add tls=true. 2. Make the same change wherever the address is set: .env files and the hosting provider's settings. 3. Change any password or key that was sent over the unencrypted link. | Scan again. On the server, run the outbound check on that address. |
+| Certificate checking switched off | F-014 | 1. Remove the setting that switches certificate checking off. 2. If it was added for a self-signed certificate, install a proper certificate or trust your own CA instead. | Scan again, and confirm the connection still works. |
+| Public-key encryption in application code | F-016, F-017 | 1. Best: stop encrypting with RSA or ECDH in the application, and send the data over TLS instead. 2. If the application must encrypt, use a maintained hybrid ML-KEM library. Do not write your own. 3. Re-encrypt long-lived stored data once the new scheme is in place. | Scan again. |
+| Broken or outdated algorithms | F-018, F-029 | 1. Encryption (DES, 3DES, RC4, ECB mode): switch to AES-256-GCM. 2. Hashing for security (passwords, signatures, integrity): replace MD5 and SHA-1 with SHA-256 or stronger. 3. MD5 or SHA-1 used only for a cache key or checksum is not a risk: list it under dismissed in the context file with the reason. | Scan again. |
+| SSH keys | F-020 | 1. Replace DSA keys and RSA keys below 3072 bits with new keys: ssh-keygen -t ed25519 2. Remove the old public keys from the servers. | Scan again. |
+| Language runtimes | F-021, F-032 | 1. In the file shown, change the version to a supported release. 2. Build and run the tests. 3. Deploy to a test environment first, then to production. | Scan again. On the server, check the TLS library version (Node: node -p process.versions.openssl; it needs 3.5 or newer). |
+| Container base images | F-022, F-023 | 1. Change the FROM line to a supported base image. 2. Rebuild and run the tests. 3. Deploy to a test environment first, then to production. | Run: docker run --rm IMAGE openssl version. It should show 3.5 or newer. |
+| Login tokens and identity | F-025 | 1. SHA-1 or 'none': change the algorithm now. 2. Otherwise no code change today. Keep tokens short-lived and rotate the signing keys. 3. Ask the identity provider when post-quantum signatures will be supported, and add it to the mitigation plan. | Scan again. |
+
+Fix Critical first, then High. To have your AI assistant make a change, name the finding, for example: fix F-001. It changes nothing unless asked.
 
 ## 4. Inventory
 

@@ -39,7 +39,7 @@ from pqc_common import (  # noqa: E402
     clean_url, redact, ssh_alg_severity, worst, x509_info,
 )
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 ACTIONS = {
     1: "Inventory",

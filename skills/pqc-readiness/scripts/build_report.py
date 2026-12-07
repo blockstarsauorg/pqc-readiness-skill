@@ -33,7 +33,7 @@ import os
 import re
 import sys
 
-TOOL_VERSION = "1.6.0"
+TOOL_VERSION = "1.7.0"
 SEVERITIES = ["critical", "high", "medium", "low", "info", "ok"]
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info", "ok": "Good"}
@@ -730,6 +730,101 @@ FIX = {
     "legacy": "Use AES-256-GCM and SHA-384. Keep MD5/SHA-1 for non-security uses only.",
     "pqc": "Move to the profile's parameter set (ML-KEM-1024, ML-DSA-87), or to the final standard.",
 }
+# What to do when a check finds something: a few plain steps, then how to confirm it worked.
+# Fixed text, so the same problem always gets the same guidance.
+GUIDE = {
+    "plaintext": (["Change the address to its secure form: http to https, redis to rediss, amqp to amqps, ldap to ldaps. For MongoDB add tls=true.",
+                   "Make the same change wherever the address is set: .env files and the hosting provider's settings.",
+                   "Change any password or key that was sent over the unencrypted link."],
+                  "Scan again. On the server, run the outbound check on that address."),
+    "tls_version": (["In the file shown, allow only TLS 1.2 and TLS 1.3. In nginx: ssl_protocols TLSv1.2 TLSv1.3;",
+                     "In code, set the minimum version to TLS 1.2 and do not cap the maximum below TLS 1.3.",
+                     "Reload or redeploy the server."],
+                    "Run the probe on the server address. TLS 1.0 and 1.1 must not be accepted."),
+    "tls_groups": (["Simplest: delete the line that lists curves or groups, so the library's own default applies.",
+                    "If the list must stay, put X25519MLKEM768 first (strict profile: MLKEM1024) and remove weak curves.",
+                    "Reload or redeploy the server."],
+                   "Run the probe. X25519MLKEM768 should appear under PQ groups."),
+    "tls_ciphers": (["Remove the suites named in the finding: 3DES, RC4, NULL, export, and any suite without ECDHE.",
+                     "Keep ECDHE suites with AES-GCM or ChaCha20 only.",
+                     "Reload or redeploy the server."],
+                    "Run the probe. No broken cipher or RSA key transport should be accepted."),
+    "tls_verify": (["Remove the setting that switches certificate checking off.",
+                    "If it was added for a self-signed certificate, install a proper certificate or trust your own CA instead."],
+                   "Scan again, and confirm the connection still works."),
+    "ssh": (["Update OpenSSH to 9.9 or newer.",
+             "In sshd_config, remove the KexAlgorithms line or put mlkem768x25519-sha256 first. Remove anything marked broken.",
+             "Test with sshd -t, then restart the SSH service."],
+            "Run the probe on ssh://host. It should list a PQ hybrid key exchange."),
+    "vpn": (["Remove Diffie-Hellman groups 1, 2, 5, 22, 23 and 24 from the proposals.",
+             "If the VPN software supports it, add an ML-KEM exchange. For WireGuard, add a PresharedKey to every peer.",
+             "If it cannot be upgraded, add it to the mitigation plan and ask the vendor."],
+            "Scan again."),
+    "wifi": (["Switch off WEP and WPA1/TKIP.",
+              "Use WPA3, and require management frame protection.",
+              "Update the access point firmware. Send sensitive data over TLS or a VPN, because Wi-Fi has no post-quantum mode yet."],
+             "Scan the configuration again."),
+    "live_servers": (["Find out who runs the server address: your team, or a hosting or CDN provider.",
+                      "If your team runs it, apply the TLS steps in this table (versions, groups, ciphers).",
+                      "If a provider runs it, switch on its TLS 1.3 or post-quantum option, or ask when it will be available and add it to the mitigation plan."],
+                     "Run the probe again."),
+    "live_outbound": (["plaintext: change the address to its secure form.",
+                       "classical-client: update the runtime (Node, Python) to a release with OpenSSL 3.5 or newer.",
+                       "classical-server: the other side does not support it yet. Ask the provider and add it to the mitigation plan.",
+                       "hybrid-available: remove any explicit curve or group setting in your code."],
+                      "Run the outbound check again."),
+    "ca_certs": (["When this CA is next renewed, create it with RSA-3072 or larger, or P-384.",
+                  "If a provider runs the CA, ask for its post-quantum roadmap and record it in the context file."],
+                 "Scan again. The certificate should show the new key size."),
+    "certs": (["Expired or weak certificate: replace it now through your certificate provider.",
+               "Otherwise no change today. Record the issuer in the context file and switch when it offers post-quantum certificates.",
+               "Turn on automatic renewal."],
+              "Scan or probe again."),
+    "key_material": (["Treat the key as leaked: create a new one and replace it everywhere it is used.",
+                      "Delete the file from the repository and from its history.",
+                      "Keep keys in a secret manager or the hosting provider's secret settings.",
+                      "If it is only a test key, list it under dismissed in the context file with the reason."],
+                     "Scan again."),
+    "identity": (["SHA-1 or 'none': change the algorithm now.",
+                  "Otherwise no code change today. Keep tokens short-lived and rotate the signing keys.",
+                  "Ask the identity provider when post-quantum signatures will be supported, and add it to the mitigation plan."],
+                 "Scan again."),
+    "signatures": (["RSA below 2048 bits or DSA: create a new key (RSA-3072 or P-384) and replace it now.",
+                    "Otherwise no urgent change. List every place that verifies these signatures, so all sides can switch together.",
+                    "Move to ML-DSA when your library supports it."],
+                   "Scan again."),
+    "ssh_keys": (["Replace DSA keys and RSA keys below 3072 bits with new keys: ssh-keygen -t ed25519",
+                  "Remove the old public keys from the servers."],
+                 "Scan again."),
+    "code_signing": (["Record who owns each signing step and where its key is kept (asset_owners in the context file).",
+                      "No algorithm change today. Plan post-quantum signing when your signing tool supports it."],
+                     "The owner appears in section 7 of the next report."),
+    "runtimes": (["In the file shown, change the version to a supported release.",
+                  "Build and run the tests.",
+                  "Deploy to a test environment first, then to production."],
+                 "Scan again. On the server, check the TLS library version (Node: node -p process.versions.openssl; it needs 3.5 or newer)."),
+    "images": (["Change the FROM line to a supported base image.",
+                "Rebuild and run the tests.",
+                "Deploy to a test environment first, then to production."],
+               "Run: docker run --rm IMAGE openssl version. It should show 3.5 or newer."),
+    "dependencies": (["Replace libraries marked abandoned or discontinued.",
+                      "Update the others to their current versions.",
+                      "Run the tests."],
+                     "Scan again."),
+    "app_kex": (["Best: stop encrypting with RSA or ECDH in the application, and send the data over TLS instead.",
+                 "If the application must encrypt, use a maintained hybrid ML-KEM library. Do not write your own.",
+                 "Re-encrypt long-lived stored data once the new scheme is in place."],
+                "Scan again."),
+    "legacy": (["Encryption (DES, 3DES, RC4, ECB mode): switch to AES-256-GCM.",
+                "Hashing for security (passwords, signatures, integrity): replace MD5 and SHA-1 with SHA-256 or stronger.",
+                "MD5 or SHA-1 used only for a cache key or checksum is not a risk: list it under dismissed in the context file with the reason."],
+               "Scan again."),
+    "pqc": (["Pre-standard Kyber or Dilithium: update the library and switch to ML-KEM or ML-DSA.",
+             "Strict profile: use ML-KEM-1024 and ML-DSA-87."],
+            "Scan again."),
+}
+
+
 URGENT_FIX = "Replace now: broken or below minimum strength today."
 URGENT_CHECKS = ("signatures", "app_kex", "certs", "ca_certs", "identity", "ssh_keys", "ssh", "vpn")
 
@@ -785,7 +880,8 @@ def finalize(p: dict) -> dict:
         for g in c["groups"]:
             if RANK[g["severity"]] <= RANK["low"]:
                 findings.append(dict(severity=g["severity"], step=g.get("step") or c["action"], check=key, title=g["title"],
-                                     locations=g["locations"], fix=fix_for(key, g["severity"], g["title"], g.get("fixkey"))))
+                                     locations=g["locations"], fix=fix_for(key, g["severity"], g["title"], g.get("fixkey")),
+                                     guide_key=g.get("fixkey") or key))
     priority_systems = p.pop("_priority", None) or []
     for f in findings:
         f["priority"] = next((ps.get("name", "") for ps in priority_systems
@@ -795,6 +891,17 @@ def finalize(p: dict) -> dict:
     for i, f in enumerate(findings, 1):
         f["id"] = f"F-{i:03d}"
     p["findings_list"] = findings
+    guide, seen = [], {}
+    for f in findings:
+        key = f.pop("guide_key")
+        if key not in GUIDE:
+            continue
+        if key not in seen:
+            steps, verify = GUIDE[key]
+            seen[key] = dict(problem=CHECK_BY_KEY[key]["title"], ids=[], steps=steps, verify=verify)
+            guide.append(seen[key])
+        seen[key]["ids"].append(f["id"])
+    p["guide"] = guide
     scored = [c for c in p["checks"] if c["result"] in ("Pass", "Fail", "Review")]
     p["checks_passed"] = sum(1 for c in scored if c["result"] == "Pass")
     p["checks_scored"] = len(scored)
@@ -820,6 +927,7 @@ tr.step td{background:#e3e3e3;font-weight:700}
 code{font:12px Menlo,Consolas,"Courier New",monospace;overflow-wrap:anywhere}
 td.loc{min-width:150px}
 .result{font-size:17px;font-weight:700;margin:6px 0 8px}
+ol{margin:0;padding-left:18px}li{margin:0 0 3px}
 .bad{color:#9b1c1c;font-weight:700}
 .warn{font-weight:700}
 .muted{color:#555}
@@ -856,6 +964,14 @@ def locs_html(locations: list[str], limit: int = 3) -> str:
     more = len(locations) - len(shown)
     out = "<br>".join(f"<code>{esc(x)}</code>" for x in shown)
     return out + (f"<br>+{more} more" if more else "")
+
+
+GUIDE_NOTE = ("Fix Critical first, then High. To have your AI assistant make a change, name the finding, "
+              "for example: fix F-001. It changes nothing unless asked.")
+
+
+def ids_text(ids: list[str], limit: int = 8) -> str:
+    return ", ".join(ids[:limit]) + (f" (+{len(ids) - limit} more)" if len(ids) > limit else "")
 
 
 def table(headers: list, rows: list) -> str:
@@ -942,6 +1058,13 @@ def html_project(p: dict, ctx: dict) -> str:
         rows.append(f'<tr><td class="c">{f["id"]}</td><td class="c">{word_html(SEV_LABEL[f["severity"]])}</td><td class="n">{f["step"]}</td>'
                     f'<td>{esc(f["priority"] or "-")}</td><td>{esc(f["title"])}</td><td class="loc">{locs_html(f["locations"])}</td><td>{esc(f["fix"])}</td></tr>')
     out.append(table(["ID", "Severity", ("Step",), "Priority system", "Finding", "Location", "Fix"], rows))
+    out.append("<h3>3.1 What to do</h3>")
+    rows = []
+    for g in p["guide"]:
+        steps = "<ol>" + "".join(f"<li>{esc(x)}</li>" for x in g["steps"]) + "</ol>"
+        rows.append(f'<tr><td>{esc(g["problem"])}</td><td>{esc(ids_text(g["ids"]))}</td><td>{steps}</td><td>{esc(g["verify"])}</td></tr>')
+    out.append(table(["Problem", "Findings", "What to do", "Then check"], rows))
+    out.append(f'<p class="muted">{esc(GUIDE_NOTE)}</p>')
 
     out.append("<h2>4. Inventory</h2><h3>4.1 Algorithms by purpose</h3>")
     inv = next(ch for ch in p["checks"] if ch["key"] == "inventory").get("inventory") or []
@@ -1072,6 +1195,11 @@ def md_project(p: dict, ctx: dict, h: str) -> list[str]:
     L += md_table(["ID", "Severity", "Step", "Priority system", "Finding", "Location", "Fix"],
                   [[f["id"], SEV_LABEL[f["severity"]], f["step"], f["priority"] or "-", f["title"], locs_text(f["locations"]), f["fix"]]
                    for f in p["findings_list"]])
+    L += [f"{h}# 3.1 What to do", ""]
+    L += md_table(["Problem", "Findings", "What to do", "Then check"],
+                  [[g["problem"], ids_text(g["ids"]), " ".join(f"{i}. {x}" for i, x in enumerate(g["steps"], 1)), g["verify"]]
+                   for g in p["guide"]])
+    L += [GUIDE_NOTE, ""]
     L += [f"{h} 4. Inventory", "", f"{h}# 4.1 Algorithms by purpose", ""]
     inv = next(ch for ch in p["checks"] if ch["key"] == "inventory").get("inventory") or []
     L += md_table(["Purpose", "Algorithm or setting", "Places", "Files"],

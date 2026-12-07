@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Outbound TLS check for Python runtimes (Action 2 of the NSA advisory: clients matter too).
 
 Answers: when THIS runtime calls a service, is the link encrypted, and can it use hybrid
@@ -25,8 +27,8 @@ ML-KEM). Where the Python version exposes it, the group actually negotiated is r
 It opens its own TLS connection with this runtime's default settings. If the app configures its own
 SSL context, driver options or proxy, those can differ: check that code as well.
 
-Verdicts: hybrid (negotiated) | hybrid-available (server accepts it, default handshake was classical) |
-classical-server | classical-client | inconclusive | plaintext | not-tested | error
+Verdicts: hybrid / pq (negotiated) | hybrid-available (server accepts a PQ group, default handshake was classical) |
+classical-server (refused every PQ group) | classical-client | inconclusive | plaintext | not-tested | error
 """
 from __future__ import annotations
 
@@ -40,10 +42,8 @@ import sys
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pqc_common import TLS_GROUP_BY_NAME  # noqa: E402
-from probe_endpoint import TLS13_SUITES, raw_hello  # noqa: E402
+from probe_endpoint import PQ_GROUPS, TLS13_SUITES, group_name, raw_hello  # noqa: E402
 
-HYBRID = "X25519MLKEM768"
 TLS_SCHEMES = {"https": 443, "wss": 443, "rediss": 6379, "amqps": 5671, "mqtts": 8883, "ldaps": 636, "tls": 443}
 PLAIN_SCHEMES = {"http": "https", "ws": "wss", "redis": "rediss", "amqp": "amqps", "mqtt": "mqtts",
                  "ftp": "sftp/ftps", "ldap": "ldaps"}
@@ -117,30 +117,41 @@ def check(raw: str, show_hosts: bool, timeout: float, capable: bool) -> dict:
     except ssl.SSLCertVerificationError as e:
         return {**t, "verdict": "error", "note": f"certificate verification failed: {e.verify_message}"}
     except (OSError, ssl.SSLError) as e:
-        return {**t, "verdict": "error", "note": str(e)}
+        note = str(e)
+        if isinstance(e, ssl.SSLError):
+            # Say why when the server takes only PQ groups this runtime does not offer by default.
+            r = raw_hello(host, port, timeout, TLS13_SUITES, PQ_GROUPS, True)
+            if r.get("result") == "server_hello" and r.get("group") in PQ_GROUPS:
+                note = (f"The default handshake failed ({e.reason or 'handshake failure'}), but the server answered a "
+                        f"hello offering only post-quantum groups ({group_name(r['group'])}). It accepts groups this "
+                        f"runtime does not offer by default: set the group list explicitly.")
+        return {**t, "verdict": "error", "note": note}
     negotiated = str(t.get("group", ""))
-    if "MLKEM" in negotiated.upper():
+    if "MLKEM" in negotiated.upper() and t.get("protocol") == "TLSv1.3":
         verdict = "pq" if negotiated.upper().startswith("MLKEM") else "hybrid"
         return {**t, "verdict": verdict, "note": f"{negotiated} was negotiated by the default handshake."}
-    r = raw_hello(host, port, timeout, TLS13_SUITES, [TLS_GROUP_BY_NAME[HYBRID.lower()]], True)
-    server_ok = r.get("result") == "server_hello" and r.get("group") == TLS_GROUP_BY_NAME[HYBRID.lower()]
+    # Offer ONLY post-quantum groups, all of them: a server may have just the larger ones.
+    r = raw_hello(host, port, timeout, TLS13_SUITES, PQ_GROUPS, True)
+    server_ok = r.get("result") == "server_hello" and r.get("group") in PQ_GROUPS
+    used = f"{t.get('protocol')}, {negotiated}"
     if not server_ok and r.get("result") != "alert":
         return {**t, "verdict": "inconclusive",
-                "note": f"The {HYBRID} test did not complete ({r.get('error') or r.get('result')}); no conclusion. Run it again."}
+                "note": f"The post-quantum test did not complete ({r.get('error') or r.get('result')}); no conclusion. Run it again."}
     if not server_ok:
         return {**t, "verdict": "classical-server",
-                "note": f"Server rejected {HYBRID}; the link uses classical key exchange. Ask the provider for its roadmap."}
+                "note": f"Server refused every post-quantum group; the link uses classical key exchange ({used}). "
+                        f"Ask the provider for its roadmap."}
     if not capable:
         return {**t, "verdict": "classical-client",
-                "note": f"Server supports {HYBRID}, but this runtime's TLS library ({ssl.OPENSSL_VERSION}) has no ML-KEM; "
-                        f"it needs OpenSSL >= 3.5."}
+                "note": f"Server supports a post-quantum group, but this runtime's TLS library ({ssl.OPENSSL_VERSION}) has no "
+                        f"ML-KEM; it needs OpenSSL >= 3.5."}
     if "not reported" in negotiated:
         return {**t, "verdict": "hybrid-available",
-                "note": f"Server and client both support {HYBRID}, but this Python version cannot report which group was "
-                        f"negotiated (needs a newer Python). Not confirmed as hybrid."}
+                "note": "Server and client both support a post-quantum group, but this Python version cannot report which "
+                        "group was negotiated (needs a newer Python). Not confirmed as hybrid."}
     return {**t, "verdict": "hybrid-available",
-            "note": f"The server accepts {HYBRID}, but the default handshake used {negotiated}. The link is classical today; "
-                    f"check for an explicit group setting."}
+            "note": f"The server accepts a post-quantum group, but the default handshake used {used}. The link is classical "
+                    f"today; check for an explicit TLS version, cipher or group setting."}
 
 
 def safe_check(raw: str, show_hosts: bool, timeout: float, capable: bool) -> dict:

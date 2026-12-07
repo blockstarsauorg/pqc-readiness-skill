@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Tests for the pqc-readiness skill. Standard library only; no network access.
 
 Run:  python3 -m unittest discover -s tests -v
@@ -9,6 +11,7 @@ committed to the repository.
 from __future__ import annotations
 
 import html
+from html import parser as html_parser
 import json
 import os
 import re
@@ -759,6 +762,271 @@ class SecondReviewRegressionTest(ReviewRegressionTest):
             self.assertEqual(r["label"], "(invalid target)")
 
 
+class ThirdReviewRegressionTest(ReviewRegressionTest):
+    """Defects found by the third independent review (fixed in 1.8.0)."""
+
+    for _name in [n for n in dir(ReviewRegressionTest) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def report(self, scan, probe=None, outbound=None, context=None):
+        import build_report
+        m = build_report.build_model(scan, probe, outbound, context or {})
+        return m, build_report.render_html(m), build_report.render_md(m)
+
+    def test_query_values_and_signing_passwords_are_hidden(self):
+        code_value, pw = "Fixture" + "Capability7", "Fixture" + "Pw9x"
+        for line in (f'u = "https://fn.vendor-demo.io/api/x?code={code_value}"',
+                     f"sign: signtool sign /f cert.pfx /p {pw} /fd SHA256 app.exe",
+                     f"jarsigner -storepass {pw} -keystore k.jks app.jar alias",
+                     f"openssl pkcs12 -in a.p12 -passin pass:{pw} -nodes"):
+            self.assertNotIn(code_value, common.redact(line))
+            self.assertNotIn(pw, common.redact(line))
+        # settings that describe the connection stay readable
+        self.assertIn("tls=true", common.redact("mongodb://db.vendor-demo.io/app?tls=true&replicaSet=rs0"))
+        self.assertIn("sslmode=disable", common.redact("postgres://db.vendor-demo.io/app?sslmode=disable"))
+        self.assertEqual(common.redact("mkdir -p dist && node build.js --port 8080"), "mkdir -p dist && node build.js --port 8080")
+        _, rep, _ = self.scan_files({"package.json": json.dumps({
+            "dependencies": {"jsonwebtoken": f"https://feed.vendor-demo.io/pkg.tgz?code={code_value}"},
+            "scripts": {"sign": f"signtool sign /f cert.pfx /p {pw} /fd SHA256 app.exe"}})})
+        _, page, md = self.report(rep)
+        for blob in (json.dumps(rep), page, md):
+            self.assertNotIn(code_value, blob)
+            self.assertNotIn(pw, blob)
+
+    @unittest.skipUnless(shutil.which("node"), "node not available")
+    def test_node_outbound_judges_each_handshake_alone(self):
+        script = os.path.join(SKILL, "scripts", "outbound_check.cjs")
+        js = ("const o = require(process.argv[1]);"
+              "const g = (key, proto, cipher) => { const group = o.groupOf(key, proto, cipher);"
+              " return [group, o.gradeDefault({ protocol: proto, cipher, group })]; };"
+              "console.log(JSON.stringify(["
+              "g({}, 'TLSv1.2', 'AES256-SHA'),"                                # RSA key transport: no ephemeral key at all
+              "g({}, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384'),"                    # TLS 1.3, group Node cannot name
+              "g({ type: 'ECDH', name: 'X25519', size: 253 }, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384'),"
+              "g({ name: 'X25519MLKEM768' }, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384'),"
+              "g({ name: 'MLKEM1024' }, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384'),"
+              "g({ name: 'X25519MLKEM768' }, 'TLSv1.2', 'ECDHE-RSA-AES256-GCM-SHA384')]))")
+        r = subprocess.run(["node", "-e", js, script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = json.loads(r.stdout)
+        self.assertIn("RSA key transport", rows[0][0])
+        self.assertEqual([x[1] for x in rows], ["classical", "unnamed-pq", "classical", "hybrid", "pq", "classical"])
+        # the documented way to run it inside a container: piped in on standard input
+        with open(script, encoding="utf-8") as fh:
+            piped = subprocess.run(["node", "-", "http://sms.vendor-demo.io:8080"], stdin=fh, capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(piped.stdout)["results"][0]["verdict"], "plaintext")
+
+    def test_report_does_not_trust_a_pq_verdict_on_old_tls(self):
+        _, rep, _ = self.scan_files({"a.py": "x = 1\n"})
+        link = {"label": "api", "verdict": "hybrid", "protocol": "TLSv1.2", "cipher": "AES256-SHA", "group": "not reported"}
+        m, _, _ = self.report(rep, outbound=[{"runtime": {"node": "v24"}, "results": [link]}])
+        self.assertEqual([f["severity"] for f in m["projects"][0]["findings_list"]], ["high"])
+        rep["profile"] = "cnsa2"
+        strict = {"label": "api", "verdict": "pq", "protocol": "TLSv1.3", "cipher": "TLS_AES_128_GCM_SHA256", "group": "MLKEM1024"}
+        m, _, _ = self.report(rep, outbound=[{"runtime": {}, "results": [strict]}])
+        self.assertEqual([f["severity"] for f in m["projects"][0]["findings_list"]], ["low"])
+        good = dict(strict, cipher="TLS_AES_256_GCM_SHA384")
+        m, _, _ = self.report(rep, outbound=[{"runtime": {}, "results": [good]}])
+        self.assertEqual(m["projects"][0]["findings_list"], [])
+
+    def test_installer_needs_a_closed_header_and_installs_all_or_nothing(self):
+        if os.name == "nt" or not shutil.which("bash"):
+            self.skipTest("bash not available")
+        installer = os.path.join(ROOT, "install.sh")
+        with tempfile.TemporaryDirectory() as dest:
+            other = os.path.join(dest, "pqc-readiness")
+            os.makedirs(other)
+            with open(os.path.join(other, "SKILL.md"), "w") as fh:
+                fh.write("---\nname: unrelated\ndescription: the header never closes\n")
+            with open(os.path.join(other, "notes.txt"), "w") as fh:
+                fh.write("keep me")
+            for flag in ("--force", "--uninstall"):
+                subprocess.run(["bash", installer, "--dest", dest, flag], capture_output=True, text=True)
+                self.assertTrue(os.path.exists(os.path.join(other, "notes.txt")), flag)
+        with tempfile.TemporaryDirectory() as home:
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+            env["HOME"] = home
+            run = lambda *a: subprocess.run(["bash", installer, *a], capture_output=True, text=True, env=env)  # noqa: E731
+            self.assertEqual(run("--target", "claude").returncode, 0)
+            claude = os.path.join(home, ".claude", "skills")
+            with open(os.path.join(claude, "pqc-readiness", "old-version"), "w") as fh:
+                fh.write("1")
+            os.makedirs(os.path.join(home, ".agents"))
+            with open(os.path.join(home, ".agents", "skills"), "w") as fh:      # a file where a folder is needed
+                fh.write("")
+            self.assertNotEqual(run("--target", "claude,agents", "--force").returncode, 0)
+            self.assertTrue(os.path.exists(os.path.join(claude, "pqc-readiness", "old-version")))   # first target untouched
+            self.assertEqual(sorted(os.listdir(claude)), ["pqc-readiness"])                         # no leftovers
+
+    def test_nothing_scanned_is_not_a_pass(self):
+        code, rep, tmp = self.scan_files({"README.md": "hello\n"})
+        self.assertEqual(rep["projects"][0]["files_scanned"], 0)
+        m, page, md = self.report(rep)
+        p = m["projects"][0]
+        self.assertEqual((p["result"], p["checks_passed"]), ("NOTHING CHECKED", 0))
+        self.assertNotIn("Checked", {r["word"] for r in p["advisory"] if r["where"].startswith("Checklist")})
+        self.assertIn("NOTHING CHECKED", page)
+        self.assertIn("NOTHING CHECKED", md)
+        self.assertEqual(crypto_scan.main([tmp, "--quiet", "--fail-on", "high", "--json", os.path.join(tmp, "o.json")]), 2)
+
+    def test_requirements_are_green_only_with_evidence(self):
+        _, rep, _ = self.scan_files({"ci/release.sh": "#!/bin/sh\ncodesign --sign 'Developer ID' MyApp.app\n",
+                                     "app.py": "import hashlib\nhashlib.sha256(b'')\n"})
+        m, _, _ = self.report(rep)
+        rows = {r["ask"]: r for r in m["projects"][0]["advisory"]}
+        word = lambda start: next(r["word"] for a, r in rows.items() if a.startswith(start))   # noqa: E731
+        self.assertEqual(word("Verify RSA-3072 or P-384"), "N/A")              # no CA certificate to verify
+        self.assertEqual(word("Re-sign software"), "Manual")                   # a signing command was seen, not a re-signing
+        self.assertEqual(word("After upgrading, use the approved profile"), "Not run")     # needs a live check
+        m, _, _ = self.report(rep, context={"evidence": {"5.4": "Not tested yet"}})
+        self.assertEqual(next(r["word"] for r in m["projects"][0]["advisory"] if r["ref"] == "5.4"), "Open")
+
+    def test_guidance_matches_what_failed(self):
+        import build_report
+        _, rep, _ = self.scan_files({
+            "krb5.conf": "[libdefaults]\n allow_weak_crypto = true\n",
+            "app.py": "import hashlib\npw = hashlib.sha1(password)\n",
+            "nginx.conf": "ssl_ecdh_curve X25519;\nssl_ciphers DES-CBC3-SHA:AES128-SHA;\n"})
+        probe = [{"target": "h.vendor-demo.io:443", "type": "tls", "profile": "commercial", "findings": [
+            {"severity": "ok", "what": "PQ groups: X25519MLKEM768", "note": "", "action": 2},
+            {"severity": "high", "what": "leaf cert h.vendor-demo.io: RSA-2048, sha256WithRSAEncryption, issued by R",
+             "note": "expired on 2026-01-02; classical", "action": 4},
+            {"severity": "medium", "what": "root cert Unexpired Root: RSA-3072, sha256WithRSAEncryption, issued by Unexpired Root",
+             "note": "self-signed", "action": 3}]},
+            {"target": "ssh://h.vendor-demo.io:22", "type": "ssh", "profile": "commercial", "findings": [
+                {"severity": "critical", "what": "cipher 3des-cbc", "note": "broken", "action": 2}]}]
+        m, page, md = self.report(rep, probe=probe)
+        fixes = {f["title"]: f["fix"] for f in m["projects"][0]["findings_list"]}
+        leaf = next(v for k, v in fixes.items() if k.endswith("issued by R"))
+        root = next(v for k, v in fixes.items() if "Unexpired Root" in k)
+        self.assertIn("expired", leaf)
+        self.assertNotIn("expired", root)                    # the word is in the name, not in the assessment
+        self.assertNotIn("hybrid", leaf)                     # the server already has a hybrid group
+        self.assertIn("allow_weak_crypto", next(v for k, v in fixes.items() if "Kerberos" in k))
+        self.assertTrue(any("DES-CBC3-SHA" in k for k in fixes))                 # the title names the suite to remove
+        guide = {g["problem"]: g for g in m["projects"][0]["guide"]}
+        self.assertIn("Kerberos encryption types", guide)
+        self.assertIn("named in the finding", guide["SSH key exchange"]["verify"] if "SSH key exchange" in guide
+                      else next(g["verify"] for g in guide.values() if "ssh://" in g["verify"]))
+        legacy = " ".join(build_report.GUIDE["legacy"][0])
+        self.assertIn("Argon2id", legacy)
+        self.assertIn("keep it", " ".join(build_report.GUIDE["app_kex"][0]))
+        self.assertLess(" ".join(build_report.GUIDE["key_material"][0]).index("used for"),
+                        " ".join(build_report.GUIDE["key_material"][0]).index("history"))
+        rep["profile"] = "cnsa2"
+        m, _, md = self.report(rep)
+        strict = next(g for g in m["projects"][0]["guide"] if "MLKEM1024" in " ".join(g["steps"]))
+        self.assertNotIn("delete the line", " ".join(strict["steps"]).lower())
+        self.assertIn("--profile cnsa2", strict["verify"])
+
+    def test_certificate_dates_and_rollover(self):
+        text = ("        Issuer: CN = Corp Root\n        Validity\n            Not Before: Jan  1 00:00:00 2030 GMT\n"
+                "            Not After : Jan  1 00:00:00 2040 GMT\n        Subject: CN = Corp Root\n"
+                "            Public Key Algorithm: rsaEncryption\n                Public-Key: (3072 bit)\n"
+                "            X509v3 Subject Key Identifier: \n                AA:BB:CC:DD:EE:FF:00:11\n"
+                "            X509v3 Authority Key Identifier: \n                keyid:11:22:33:44:55:66:77:88\n"
+                "            X509v3 Basic Constraints: critical\n                CA:TRUE\n"
+                "    Signature Algorithm: sha256WithRSAEncryption\n")
+        info = common.parse_x509_text(text)
+        self.assertFalse(info["self_signed"])                 # same name, but signed by another key
+        same = common.parse_x509_text(text.replace("keyid:11:22:33:44:55:66:77:88", "keyid:AA:BB:CC:DD:EE:FF:00:11"))
+        self.assertTrue(same["self_signed"])
+        old = common.AS_OF
+        common.AS_OF = "2026-12-07"
+        try:
+            sev, note = common.assess_certificate(info, "commercial")
+        finally:
+            common.AS_OF = old
+        self.assertEqual(sev, "high")
+        self.assertIn("not valid until 2030-01-01", note)
+
+    def test_files_outside_every_project_are_still_scanned(self):
+        code, rep, tmp = self.scan_files({
+            "network.py": 'URL = "http://api.vendor-demo.io/v1"\n',
+            "group/tool.py": "import hashlib\nhashlib.md5(b'')\n",
+            "group/app/package.json": '{"name": "app"}',
+            "group/app/index.js": "const x = 1;\n"}, "--discover")
+        files = sorted(f["file"] for p in rep["projects"] for f in p["findings"])
+        self.assertEqual(files, ["group/tool.py", "network.py"])
+        self.assertEqual(len(rep["projects"]), 2)
+        self.assertEqual(crypto_scan.main([tmp, "--discover", "--quiet", "--fail-on", "high",
+                                           "--json", os.path.join(tmp, "out", "o.json")]), 1)
+
+    def test_scanner_never_reads_its_own_output(self):
+        _, _, tmp = self.scan_files({"app.py": "import hashlib\nhashlib.md5(b'')\n"})
+        out = os.path.join(tmp, "scan.json")
+        counts = []
+        for _ in range(3):
+            self.assertEqual(crypto_scan.main([tmp, "--quiet", "--json", out, "--md", os.path.join(tmp, "scan.md")]), 0)
+            with open(out, encoding="utf-8") as fh:
+                p = json.load(fh)["projects"][0]
+            counts.append((p["files_scanned"], len(p["findings"])))
+        self.assertEqual(len(set(counts)), 1, counts)
+        with open(os.path.join(tmp, "old-scan.json"), "w") as fh:               # a saved result under another name
+            fh.write('{\n "tool": "pqc-readiness/crypto_scan",\n "x": "md5 sha1 http://a.vendor-demo.io"}\n')
+        _, rep = run_scan(tmp)
+        self.assertEqual((rep["projects"][0]["files_scanned"], len(rep["projects"][0]["findings"])), counts[0])
+        self.assertEqual(crypto_scan.main([tmp, "--quiet", "--as-of", "not-a-date", "--json", out]), 2)
+        self.assertEqual(crypto_scan.main([tmp, "--quiet", "--as-of", "2026-02-30", "--json", out]), 2)
+
+    def test_connection_strings_and_images_are_read_one_by_one(self):
+        _, rep, _ = self.scan_files({
+            "db.py": 'A = "mongodb://db1.vendor-demo.io/app"; B = "mongodb://db2.vendor-demo.io/app?tls=true"\n',
+            "repl.py": 'C = "mongodb://m1.vendor-demo.io,m2.vendor-demo.io/app?replicaSet=rs0&tls=true"\n',
+            "Db.cs": 'var c = "Server=sql.vendor-demo.io;Encrypt=true;TrustServerCertificate=true";\n',
+            "Containerfile": "FROM node:16\n"})
+        t = self.titles(rep)
+        self.assertTrue(any("db1.vendor-demo.io" in k for k in t), t)
+        self.assertFalse(any("m1.vendor-demo.io" in k for k in t), t)
+        self.assertIn("Database certificate not verified (TrustServerCertificate=true)", t)
+        self.assertNotIn("Database/TLS explicitly disabled in connection settings", t)
+        self.assertTrue(any("node:16" in r["value"] for r in rep["projects"][0]["runtimes"]))
+        self.assertEqual(crypto_scan.image_runtime("registry.local:5000/org/node-caged:25-alpine"), ("node", "25"))
+        self.assertEqual(crypto_scan.assess_runtime("python", "3", "image python:3")[0], "info")
+        self.assertEqual(crypto_scan.assess_runtime("node", "15", "x")[0], "medium")
+        old = crypto_scan.AS_OF
+        crypto_scan.AS_OF = "2017-06-15"
+        try:
+            self.assertNotEqual(crypto_scan.assess_runtime("node", "8", "x")[0], "medium")   # Node 8 was current then
+        finally:
+            crypto_scan.AS_OF = old
+
+    def test_portfolio_context_stays_with_its_project(self):
+        import build_report
+        _, rep, _ = self.scan_files({"north/api/package.json": '{"name": "n"}', "north/api/a.js": "const a = 1;\n",
+                                     "south/api/package.json": '{"name": "s"}', "south/api/a.js": "const a = 1;\n"},
+                                    "--discover")
+        names = [p["rel"] for p in rep["projects"]]
+        self.assertEqual(names, ["north/api", "south/api"])
+        ctx = {"evidence": {"5.4": {"north/api": "Staging run 12"}},
+               "certificate_issuers": [{"project": "north/api", "issuer": "NorthCA", "used_for": "web", "pqc_status": "none"}],
+               "isolation": {"north/api": "segmented VLAN"}}
+        m = build_report.build_model(rep, None, None, ctx)
+        north, south = m["projects"]
+        row = lambda p: next(r for r in p["advisory"] if r["ref"] == "5.4")       # noqa: E731
+        self.assertEqual((row(north)["word"], row(north)["where"]), ("Recorded", "Staging run 12"))
+        self.assertNotEqual(row(south)["word"], "Recorded")
+        self.assertIn("NorthCA", dict(build_report.ctx_rows(ctx, "north/api"))["Certificate issuers"])
+        self.assertEqual(dict(build_report.ctx_rows(ctx, "south/api"))["Certificate issuers"], "")
+        self.assertEqual(dict(build_report.ctx_rows(ctx, "south/api"))["Isolation measures"], "")
+        deep = [("/a/" + "x/" * 7 + "p", "p"), ("/b/" + "x/" * 7 + "p", "p")]
+        self.assertEqual(len({rel for _, rel in crypto_scan.unique_rels(deep)}), 2)
+
+    def test_every_finding_id_is_listed(self):
+        import build_report
+        ids = [f"F-{i:03d}" for i in (1, 2, 3, 4, 7, 9, 10)]
+        self.assertEqual(build_report.ids_text(ids), "F-001 to F-004, F-007, F-009, F-010")
+        _, rep, _ = self.scan_files({"a.py": "x = 1\n"})
+        _, page, md = self.report(rep)
+        self.assertNotIn("fix F-001", page)
+        self.assertNotIn("fix F-001", md)
+        _, rep, _ = self.scan_files({f"s{i:02d}.py": f'U = "http://h{i}.vendor-demo.io/x"\n' for i in range(12)})
+        m, _, md = self.report(rep)
+        self.assertNotIn("more)", next(g for g in m["projects"][0]["guide"])["ids"] and md.split("3.1 What to do")[1].split("4. Inventory")[0])
+        self.assertIn("pqc-readiness/scan.json", md)                              # reproduce command avoids the scanned tree
+
+
 class PolicyTest(unittest.TestCase):
     def test_group_lists(self):
         self.assertEqual(common.assess_group_list(["X25519", "secp256r1"], "commercial")[0], "high")
@@ -1024,6 +1292,22 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn(self.tmp, text)
             self.assertNotIn(self.scan["generated"], text)
 
+    def test_as_of_date_is_shown_and_does_not_change_the_id(self):
+        today = self.scan["scan_date"]
+        self.assertRegex(today, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn(f"{today} (date of scan)", self.html)
+        self.assertIn(f"{today} (date of scan)", self.md)
+        later = json.loads(json.dumps(self.scan))
+        later["scan_date"] = "2031-01-15"
+        m2, html2, _ = self.render(later)
+        self.assertEqual(m2["report_id"], self.model["report_id"])        # same content, same ID, on any day
+        self.assertIn("2031-01-15 (date of scan)", html2)
+        self.assertEqual(html2.replace("2031-01-15", today), self.html)   # the date line is the only difference
+        pinned = json.loads(json.dumps(self.scan))
+        pinned["as_of"] = "2026-06-30"
+        _, html3, _ = self.render(pinned)
+        self.assertIn("2026-06-30 (fixed with --as-of)", html3)
+
     def test_a_code_change_changes_the_report(self):
         changed = json.loads(json.dumps(self.scan))
         changed["projects"][0]["findings"].pop()
@@ -1056,6 +1340,12 @@ class ReportTest(unittest.TestCase):
             positions = [page.index(sec) for sec in sections]
             self.assertEqual(positions, sorted(positions))
         self.assertIn("NO ISSUES FOUND", clean_html)
+        # colour: a pass is green, a failure is red, and nothing else is coloured
+        self.assertIn('<span class="good">Pass</span>', clean_html)
+        self.assertIn('<span class="good">NO ISSUES FOUND IN CHECKS RUN</span>', clean_html)
+        self.assertIn('<span class="bad">Fail</span>', self.html)
+        self.assertNotIn('<span class="good">Fail</span>', self.html)
+        self.assertNotIn('class="good">Not run', self.html)
         self.assertIn("Not provided", clean_html)                 # empty context rows still appear
         self.assertIn("| None |", clean_md)                       # empty tables still appear
         # the checklist always has every check, numbered the same way
@@ -1149,7 +1439,7 @@ class ReportTest(unittest.TestCase):
             self.assertIn(text, page)
             self.assertIn(text, md)
         words = {r["word"] for r in m["projects"][0]["advisory"]}
-        self.assertTrue(words <= {"Checked", "Open", "Recorded", "Manual", "Built in", "Not run"}, words)
+        self.assertTrue(words <= {"Checked", "Open", "Recorded", "Manual", "Built in", "Not run", "N/A"}, words)
         self.assertNotIn("Done", words)                                        # written down is not done
 
     def test_dismissed_findings_are_set_aside_with_reason(self):
@@ -1220,6 +1510,144 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(m2["report_id"], self.model["report_id"])
 
 
+class _HtmlRows(html_parser.HTMLParser):
+    """Body rows of every table in an HTML report, as lists of plain-text cells."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.cell, self.skip, self.li = [], None, None, False, 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.row, self.skip = [], dict(attrs).get("class") == "step"
+        elif tag == "th":
+            self.skip = True
+        elif tag == "td":
+            self.cell = []
+        elif tag == "br" and self.cell is not None:
+            self.cell.append(", ")
+        elif tag == "ol":
+            self.li = 0
+        elif tag == "li" and self.cell is not None:
+            self.li += 1
+            self.cell.append(f" {self.li}. ")
+
+    def handle_endtag(self, tag):
+        if tag == "td" and self.cell is not None:
+            self.row.append(_norm_cell("".join(self.cell)))
+            self.cell = None
+        elif tag == "tr" and self.row is not None:
+            if not self.skip and self.row:
+                self.rows.append(_trim(self.row))
+            self.row = None
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+
+def _norm_cell(s: str) -> str:
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r" \(\+(\d+) more\)", r", +\1 more", s)
+
+
+def _trim(row: list) -> list:
+    row = list(row)
+    while row and row[-1] == "":
+        row.pop()
+    return row
+
+
+def _md_rows(text: str) -> list:
+    rows, in_table = [], False
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            in_table = False
+            continue
+        if re.match(r"^\|(-+\|)+$", line.replace(" ", "")):
+            continue
+        cells = [_norm_cell(c.replace("\\|", "|").replace("**", "")) for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+        if not in_table:
+            in_table = True                                # the header row
+            continue
+        if re.fullmatch(r"Step \d", cells[0]):
+            continue                                       # a step heading row
+        rows.append(_trim(cells))
+    return rows
+
+
+class HtmlAndMarkdownAgreeTest(unittest.TestCase):
+    """The two report files are two views of the same result: every table cell must match."""
+
+    @classmethod
+    def setUpClass(cls):
+        import build_report
+        cls.br = build_report
+        cls.tmp = tempfile.mkdtemp(prefix="pqc-agree-")
+        write_tree(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def assertSame(self, scan, probe=None, outbound=None, context=None):
+        model = self.br.build_model(scan, probe, outbound, context or {})
+        page, text = self.br.render_html(model), self.br.render_md(model)
+        parser = _HtmlRows()
+        parser.feed(page)
+        a, b = parser.rows, _md_rows(text)
+        self.assertGreater(len(a), 80)
+        self.assertEqual(len(a), len(b))
+        for i, (x, y) in enumerate(zip(a, b)):
+            self.assertEqual(x, y, f"row {i} differs between HTML and Markdown")
+        for p in model["projects"]:
+            self.assertIn(p["result"], page)
+            self.assertIn(f"**{p['result']}**", text)
+        return model
+
+    def test_project_with_many_findings(self):
+        _, scan = run_scan(os.path.join(self.tmp, "app"))
+        self.assertSame(scan, context=ReportTest.CONTEXT)
+
+    def test_clean_project(self):
+        _, scan = run_scan(os.path.join(self.tmp, "clean"))
+        m = self.assertSame(scan)
+        self.assertEqual(m["projects"][0]["result"], "NO ISSUES FOUND IN CHECKS RUN")
+
+    def test_strict_profile(self):
+        _, scan = run_scan(os.path.join(self.tmp, "app"), "--profile", "cnsa2")
+        self.assertSame(scan)
+
+    def test_infrastructure_configs(self):
+        _, scan = run_scan(os.path.join(self.tmp, "infra"))
+        self.assertSame(scan)
+
+    def test_with_live_results(self):
+        _, scan = run_scan(os.path.join(self.tmp, "app"))
+        probe_data = [{"target": "api.vendor-demo.io:443", "type": "tls", "profile": "commercial", "findings": [
+            {"severity": "high", "what": "No hybrid/PQ TLS group", "note": "classical only", "action": 2},
+            {"severity": "medium", "what": "leaf cert api: EC (P-256)", "note": "plan ML-DSA", "action": 4}]},
+            {"target": "ssh://bastion.vendor-demo.io:22", "type": "ssh", "profile": "commercial", "findings": [
+                {"severity": "critical", "what": "cipher: 3des-cbc", "note": "x", "action": 5}]}]
+        outbound = [{"runtime": {"node": "v24.0.0", "openssl": "3.5.0"}, "results": [
+            {"label": "DATABASE_URL", "verdict": "plaintext", "note": "No TLS at all"},
+            {"label": "api.vendor-demo.io", "verdict": "hybrid", "protocol": "TLSv1.3", "group": "X25519MLKEM768"}]}]
+        self.assertSame(scan, probe_data, outbound, ReportTest.CONTEXT)
+
+    def test_several_projects(self):
+        _, scan = run_scan(self.tmp, "--discover")
+        m = self.assertSame(scan)
+        self.assertEqual(len(m["projects"]), 3)
+
+    def test_shipped_sample_files_agree(self):
+        base = os.path.join(ROOT, "examples", "sample-report")
+        with open(os.path.join(base, "PQC_READINESS_REPORT.html"), encoding="utf-8") as fh:
+            parser = _HtmlRows()
+            parser.feed(fh.read())
+        with open(os.path.join(base, "PQC_READINESS_REPORT.md"), encoding="utf-8") as fh:
+            self.assertEqual(parser.rows, _md_rows(fh.read()))
+
+
 class PackagingTest(unittest.TestCase):
     def frontmatter(self):
         with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as fh:
@@ -1230,7 +1658,7 @@ class PackagingTest(unittest.TestCase):
     def test_skill_frontmatter_rules(self):
         fm, text = self.frontmatter()
         keys = re.findall(r"^([a-z-]+):", fm, re.M)
-        self.assertEqual(keys, ["name", "description"])
+        self.assertEqual(keys, ["name", "license", "description"])
         name = re.search(r"^name:\s*(\S+)", fm, re.M).group(1)
         self.assertEqual(name, os.path.basename(SKILL))
         desc = " ".join(line.strip() for line in fm.split("description: >-")[1].strip().splitlines())
@@ -1247,6 +1675,37 @@ class PackagingTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(SKILL, ref)), ref)
         on_disk = {"references/" + f for f in os.listdir(os.path.join(SKILL, "references"))}
         self.assertEqual(on_disk - refs, set(), "reference files not mentioned in SKILL.md")
+
+    def test_licence_is_consistent_everywhere(self):
+        with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as fh:
+            licence = fh.read()
+        self.assertIn("Apache License", licence)
+        self.assertIn("Version 2.0, January 2004", licence)
+        self.assertIn("Disclaimer of Warranty", licence)
+        self.assertIn("Limitation of Liability", licence)
+        self.assertNotIn("MIT License", licence)
+        with open(os.path.join(SKILL, "LICENSE.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), licence)                      # the copy shipped with the skill
+        with open(os.path.join(ROOT, "NOTICE"), encoding="utf-8") as fh:
+            notice = fh.read()
+        with open(os.path.join(SKILL, "NOTICE.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), notice)
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["license"], "Apache-2.0")
+        fm, _ = self.frontmatter()
+        self.assertIn("license: Apache-2.0", fm)
+        scripts = os.path.join(SKILL, "scripts")
+        files = [os.path.join(scripts, f) for f in os.listdir(scripts) if f.endswith((".py", ".cjs"))]
+        files += [os.path.join(ROOT, "install.sh"), os.path.join(ROOT, "tools", "package.sh")]
+        for path in files:
+            with open(path, encoding="utf-8") as fh:
+                self.assertIn("SPDX-License-Identifier: Apache-2.0", fh.read(400), path)
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        self.assertIn("without warranties", notice.lower().replace("\n", " "))
+        for text in ("Apache License, Version 2.0", "No warranty", "No one is responsible", "Not a company product",
+                     "Authorised use only", "Not affiliated with the NSA"):
+            self.assertIn(text, readme)
 
     def test_manifest_versions_agree(self):
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:

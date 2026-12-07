@@ -1,13 +1,13 @@
 {
   "name": "pqc-readiness",
   "description": "Post-quantum cryptography readiness assessment for code, configs, certificates and live TLS/SSH endpoints, following NSA's \"Immediate Actions to Push Toward Post-Quantum\" advisory and CNSA 2.0.",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "author": {
-    "name": "pqc-readiness-skill contributors"
+    "name": "pqc-readiness-skill authors"
   },
   "homepage": "https://github.com/blockstarsauorg/pqc-readiness-skill",
   "repository": "https://github.com/blockstarsauorg/pqc-readiness-skill",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": [
     "post-quantum",
     "pqc",

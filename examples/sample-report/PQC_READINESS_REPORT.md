@@ -4,10 +4,10 @@ Reference: NSA Cybersecurity Advisory PP-26-4956, "Immediate Actions to Push Tow
 
 | Field | Value |
 |---|---|
-| Report ID | 323cca1bc386 |
+| Report ID | e07d02735087 |
 | Profile | Commercial (NIST) |
-| Tool version | 1.7.0 |
-| End-of-life judged as of | date of scan |
+| Tool version | 1.8.0 |
+| End-of-life judged as of | 2026-12-07 (date of scan) |
 
 | Field | Value |
 |---|---|
@@ -68,12 +68,12 @@ Reference: NSA Cybersecurity Advisory PP-26-4956, "Immediate Actions to Push Tow
 |---|---|---|---|---|---|---|
 | F-001 | Critical | 2 | Public API | Legacy TLS/SSL version | src/auth.js:9, svc/main.go:2 | Disable SSL and TLS 1.0/1.1. Allow TLS 1.3. |
 | F-002 | Critical | 2 | Public API | nginx ssl_protocols: TLSv1 TLSv1.1 TLSv1.2 | deploy/nginx.conf:2 | Disable SSL and TLS 1.0/1.1. Allow TLS 1.3. |
-| F-003 | Critical | 2 | Public API | nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled | deploy/nginx.conf:3 | Remove the weak suites; keep ECDHE with AES-GCM. |
+| F-003 | Critical | 2 | Public API | nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled: DES-CBC3-SHA | deploy/nginx.conf:3 | Remove the weak suites; keep ECDHE with AES-GCM. |
 | F-004 | Critical | 4 | - | Private key (RSA) | certs/server.key:1 | Rotate the key. Remove it from the repository and its history. |
 | F-005 | Critical | 4 | - | RSA-1024 | src/util.py:2 | Replace now: broken or below minimum strength today. |
 | F-006 | High | 2 | Public API | TLS groups: secp256r1, X25519 | svc/main.go:2 | List a hybrid group first (X25519MLKEM768; CNSA: SecP384r1MLKEM1024). Remove weak curves. |
 | F-007 | High | 2 | Public API | nginx ssl_ecdh_curve: X25519, secp256r1 | deploy/nginx.conf:4 | List a hybrid group first (X25519MLKEM768; CNSA: SecP384r1MLKEM1024). Remove weak curves. |
-| F-008 | High | 2 | Public API | nginx ssl_ciphers: RSA key-transport suites (no forward secrecy) | deploy/nginx.conf:3 | Remove RSA key-transport suites; keep ECDHE suites only. |
+| F-008 | High | 2 | Public API | nginx ssl_ciphers: RSA key-transport suites (no forward secrecy): AES128-SHA | deploy/nginx.conf:3 | Remove RSA key-transport suites; keep ECDHE suites only. |
 | F-009 | High | 2 | Public API | SSH KexAlgorithms: curve25519-sha256, diffie-hellman-group14-sha256 | deploy/sshd_config:1 | Enable a hybrid key exchange (mlkem768x25519-sha256). Remove any algorithm marked broken. |
 | F-010 | High | 1 | - | pycrypto 2.6.1 | requirements.txt | Replace abandoned libraries. Confirm the algorithms the others use. |
 | F-011 | High | 2 | - | Database/TLS explicitly disabled in connection settings | src/config.ts:6 | Use the encrypted scheme (https, rediss, amqps, tls=true). |
@@ -105,17 +105,17 @@ Reference: NSA Cybersecurity Advisory PP-26-4956, "Immediate Actions to Push Tow
 |---|---|---|---|
 | Old TLS and SSL versions | F-001, F-002 | 1. In the file shown, allow only TLS 1.2 and TLS 1.3. In nginx: ssl_protocols TLSv1.2 TLSv1.3; 2. In code, set the minimum version to TLS 1.2 and do not cap the maximum below TLS 1.3. 3. Reload or redeploy the server. | Run the probe on the server address. TLS 1.0 and 1.1 must not be accepted. |
 | Weak TLS cipher settings | F-003, F-008 | 1. Remove the suites named in the finding: 3DES, RC4, NULL, export, and any suite without ECDHE. 2. Keep ECDHE suites with AES-GCM or ChaCha20 only. 3. Reload or redeploy the server. | Run the probe. No broken cipher or RSA key transport should be accepted. |
-| Private keys in the repository | F-004, F-015 | 1. Treat the key as leaked: create a new one and replace it everywhere it is used. 2. Delete the file from the repository and from its history. 3. Keep keys in a secret manager or the hosting provider's secret settings. 4. If it is only a test key, list it under dismissed in the context file with the reason. | Scan again. |
-| Digital signatures in code | F-005, F-026, F-027, F-028 | 1. RSA below 2048 bits or DSA: create a new key (RSA-3072 or P-384) and replace it now. 2. Otherwise no urgent change. List every place that verifies these signatures, so all sides can switch together. 3. Move to ML-DSA when your library supports it. | Scan again. |
+| Private keys in the repository | F-004, F-015 | 1. First find out what the key is used for. A test or example key that protects nothing: list it under dismissed in the context file with the reason, and stop here. 2. A real key: treat it as leaked. Create a new one, replace it everywhere it is used, and revoke the old key or its certificate. 3. Only then delete the file from the repository and from its history. 4. Keep keys in a secret manager or the hosting provider's secret settings. | Scan again. |
+| Digital signatures in code | F-005, F-026 to F-028 | 1. RSA below 2048 bits or DSA: create a new key (RSA-3072 or P-384) and replace it now. 2. Otherwise no urgent change. List every place that verifies these signatures, so all sides can switch together. 3. Move to ML-DSA when your library supports it. | Scan again. |
 | Post-quantum key exchange settings | F-006, F-007, F-019 | 1. Simplest: delete the line that lists curves or groups, so the library's own default applies. 2. If the list must stay, put X25519MLKEM768 first (strict profile: MLKEM1024) and remove weak curves. 3. Reload or redeploy the server. | Run the probe. X25519MLKEM768 should appear under PQ groups. |
-| SSH key exchange | F-009 | 1. Update OpenSSH to 9.9 or newer. 2. In sshd_config, remove the KexAlgorithms line or put mlkem768x25519-sha256 first. Remove anything marked broken. 3. Test with sshd -t, then restart the SSH service. | Run the probe on ssh://host. It should list a PQ hybrid key exchange. |
+| SSH key exchange | F-009 | 1. Update OpenSSH to 9.9 or newer. 2. In sshd_config, remove the KexAlgorithms line or put mlkem768x25519-sha256 first. Remove anything marked broken. 3. Test with sshd -t, then restart the SSH service. | Run the probe on ssh://host. It should list a PQ hybrid key exchange, and none of the ciphers, MACs or key exchanges named in the finding. |
 | Cryptography libraries | F-010, F-024 | 1. Replace libraries marked abandoned or discontinued. 2. Update the others to their current versions. 3. Run the tests. | Scan again. |
-| Connections with no encryption | F-011, F-012, F-013, F-030, F-031 | 1. Change the address to its secure form: http to https, redis to rediss, amqp to amqps, ldap to ldaps. For MongoDB add tls=true. 2. Make the same change wherever the address is set: .env files and the hosting provider's settings. 3. Change any password or key that was sent over the unencrypted link. | Scan again. On the server, run the outbound check on that address. |
+| Connections with no encryption | F-011 to F-013, F-030, F-031 | 1. Change the address to its secure form: http to https, redis to rediss, amqp to amqps, ldap to ldaps. For MongoDB add tls=true. 2. Databases (PostgreSQL, MySQL, SQL Server): switch TLS on in the driver setting, for example sslmode=verify-full or Encrypt=true. 3. Make the same change wherever the address is set: .env files and the hosting provider's settings. 4. Change any password or key that was sent over the unencrypted link. | Scan again. For web, cache and queue addresses, run the outbound check on the server. For a database, confirm the driver's TLS setting; the outbound check does not test databases. |
 | Certificate checking switched off | F-014 | 1. Remove the setting that switches certificate checking off. 2. If it was added for a self-signed certificate, install a proper certificate or trust your own CA instead. | Scan again, and confirm the connection still works. |
-| Public-key encryption in application code | F-016, F-017 | 1. Best: stop encrypting with RSA or ECDH in the application, and send the data over TLS instead. 2. If the application must encrypt, use a maintained hybrid ML-KEM library. Do not write your own. 3. Re-encrypt long-lived stored data once the new scheme is in place. | Scan again. |
-| Broken or outdated algorithms | F-018, F-029 | 1. Encryption (DES, 3DES, RC4, ECB mode): switch to AES-256-GCM. 2. Hashing for security (passwords, signatures, integrity): replace MD5 and SHA-1 with SHA-256 or stronger. 3. MD5 or SHA-1 used only for a cache key or checksum is not a risk: list it under dismissed in the context file with the reason. | Scan again. |
+| Public-key encryption in application code | F-016, F-017 | 1. First find out what the encryption protects. Data that is stored, or that must stay secret from the servers in between, needs application encryption: keep it. 2. Where it must stay, move it to a maintained hybrid ML-KEM library. Do not write your own. 3. Only where it protects data in transit between two of your own services and nothing else: remove it and rely on TLS. 4. Re-encrypt long-lived stored data once the new scheme is in place. | Scan again. |
+| Broken or outdated algorithms | F-018, F-029 | 1. Encryption (DES, 3DES, RC4, ECB mode): switch to AES-256-GCM. 2. Passwords: use a password hash built for the job (Argon2id, scrypt, bcrypt or PBKDF2). A plain hash such as SHA-256 is not enough. 3. Signatures and integrity checks: replace MD5 and SHA-1 with SHA-256 or stronger. 4. MD5 or SHA-1 used only for a cache key or checksum is not a risk: list it under dismissed in the context file with the reason. | Scan again. |
 | SSH keys | F-020 | 1. Replace DSA keys and RSA keys below 3072 bits with new keys: ssh-keygen -t ed25519 2. Remove the old public keys from the servers. | Scan again. |
-| Language runtimes | F-021, F-032 | 1. In the file shown, change the version to a supported release. 2. Build and run the tests. 3. Deploy to a test environment first, then to production. | Scan again. On the server, check the TLS library version (Node: node -p process.versions.openssl; it needs 3.5 or newer). |
+| Language runtimes | F-021, F-032 | 1. In the file shown, change the version to a supported release. 2. Build and run the tests. 3. Deploy to a test environment first, then to production. | Scan again. On the server, check the version. Node: node -p process.versions.openssl (needs 3.5 or newer). Python: python3 -c "import ssl; print(ssl.OPENSSL_VERSION)" (needs 3.5 or newer). Go: go version (needs 1.24 or newer). |
 | Container base images | F-022, F-023 | 1. Change the FROM line to a supported base image. 2. Rebuild and run the tests. 3. Deploy to a test environment first, then to production. | Run: docker run --rm IMAGE openssl version. It should show 3.5 or newer. |
 | Login tokens and identity | F-025 | 1. SHA-1 or 'none': change the algorithm now. 2. Otherwise no code change today. Keep tokens short-lived and rotate the signing keys. 3. Ask the identity provider when post-quantum signatures will be supported, and add it to the mitigation plan. | Scan again. |
 
@@ -151,8 +151,8 @@ Fix Critical first, then High. To have your AI assistant make a change, name the
 | Transport settings | Plaintext http:// to internal host api | 1 | src/config.ts |
 | Transport settings | Plaintext http:// to sms-gw.vendor-demo.io | 1 | src/config.ts |
 | Transport settings | Plaintext redis:// to cache.vendor-demo.io | 1 | src/config.ts |
-| Transport settings | nginx ssl_ciphers: RSA key-transport suites (no forward secrecy) | 1 | deploy/nginx.conf |
-| Transport settings | nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled | 1 | deploy/nginx.conf |
+| Transport settings | nginx ssl_ciphers: RSA key-transport suites (no forward secrecy): AES128-SHA | 1 | deploy/nginx.conf |
+| Transport settings | nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled: DES-CBC3-SHA | 1 | deploy/nginx.conf |
 | Transport settings | nginx ssl_protocols: TLSv1 TLSv1.1 TLSv1.2 | 1 | deploy/nginx.conf |
 | Transport settings | nginx ssl_protocols: TLSv1.2 TLSv1.3 | 1 | deploy/nginx-good.conf |
 | Hashing and symmetric encryption | ECB mode | 1 | src/util.py |
@@ -197,12 +197,12 @@ Fix Critical first, then High. To have your AI assistant make a change, name the
 |---|---|---|---|
 | Intro.1 | Do the actions in order: quick wins with the broadest reach first. | Built in | Report design |
 | Intro.2 | Make this part of the organisation's planned, coordinated transition (Executive Order 14412). | Recorded | Context: Transition plan owner |
-| 1.1 | Enumerate systems that use cryptography: TLS. | Open | Checklist 6, 7, 8, 13 (live check not run) |
-| 1.2 | Enumerate systems that use cryptography: IPsec. | Checked | Checklist 11 |
+| 1.1 | Enumerate systems that use cryptography: TLS. | Open | Checklist 6, 7, 8, 13 |
+| 1.2 | Enumerate systems that use cryptography: IPsec. | N/A | Checklist 11 (nothing of this kind found to check) |
 | 1.3 | Enumerate systems that use cryptography: SSH. | Open | Checklist 10, 20 |
-| 1.4 | Enumerate systems that use cryptography: PKI and certificates. | Checked | Checklist 16, 15 |
+| 1.4 | Enumerate systems that use cryptography: PKI and certificates. | N/A | Checklist 16, 15 (nothing of this kind found to check) |
 | 1.5 | Enumerate systems that use cryptography: code signing. | Checked | Checklist 21 |
-| 1.6 | Enumerate systems that use cryptography: Wi-Fi. | Checked | Checklist 12 |
+| 1.6 | Enumerate systems that use cryptography: Wi-Fi. | N/A | Checklist 12 (nothing of this kind found to check) |
 | 1.7 | Enumerate systems that use cryptography: identity credentials. | Open | Checklist 18 |
 | 1.8 | Cover internal systems as well as internet-facing ones, including those outside the code. | Recorded | Context: Systems outside the repository (2 entries) |
 | 1.9 | Record the algorithms used for key establishment, signatures and certificates. | Checked | Checklist 3 |
@@ -210,21 +210,21 @@ Fix Critical first, then High. To have your AI assistant make a change, name the
 | 1.11 | Flag systems with data needing long-term protection that are mission critical, internet-facing or widely depended on. | Recorded | Context: Priority systems (2 entries) |
 | 1.12 | Produce a list of products (make, model, patch level), owners, and where the algorithms are used. | Open | Checklist 2, 22, 23, 3 |
 | 1.13 | Use the inventory to remediate the flagged systems first. | Built in | Report design |
-| 2.1 | Identify all TLS-enabled servers and load balancers. | Open | Checklist 13, 6 (live check not run) |
-| 2.2 | Upgrade and configure them to use TLS 1.3 where possible. | Open | Checklist 6, 13 (live check not run) |
-| 2.3 | Enable PQC settings where available; otherwise use the strongest approved classical options. | Open | Checklist 7, 13, 14 (live check not run) |
+| 2.1 | Identify all TLS-enabled servers and load balancers. | Open | Checklist 13, 6 |
+| 2.2 | Upgrade and configure them to use TLS 1.3 where possible. | Open | Checklist 6, 13 |
+| 2.3 | Enable PQC settings where available; otherwise use the strongest approved classical options. | Open | Checklist 7, 13, 14 |
 | 2.4 | If a hybrid key exchange is needed, configure it per RFC 10024. | Open | Checklist 7 |
 | 2.5 | TLS 1.3 selects algorithms differently: configure the key establishment mechanism separately. | Open | Checklist 7 |
 | 2.6 | Remove weaker elliptic-curve and deprecated DH options (for example IKE groups 22 to 24). | Open | Checklist 7, 8, 11 |
 | 2.7 | Validate the resulting server configuration and document the change. | Not run | Checklist 13 |
-| 2.8 | Where TLS 1.3 is not possible, use TLS 1.2 and follow CNSA 1.0. | Open | Checklist 8, 13 (live check not run) |
+| 2.8 | Where TLS 1.3 is not possible, use TLS 1.2 and follow CNSA 1.0. | Open | Checklist 8, 13 |
 | 2.9 | Record servers that cannot move to TLS 1.3 or 1.2 in the mitigation plan. | Recorded | Context: Mitigation plan (1 entry) |
 | 3.1 | Have infrastructure in place that can process post-quantum cryptography. | Recorded | Context: Certificate issuers (1 entry) |
 | 3.2 | If you do not run your own, engage your provider on updated CAs and roots of trust. | Recorded | Context: Certificate issuers (1 entry) |
-| 3.3 | Verify RSA-3072 or P-384 as the base size for roots when updating infrastructure. | Checked | Checklist 15 |
+| 3.3 | Verify RSA-3072 or P-384 as the base size for roots when updating infrastructure. | N/A | Checklist 15 (nothing of this kind found to check) |
 | 4.1 | Review all X.509 certificates, CAs, trust chains, ICAM identities and other credentials. | Open | Checklist 16, 15, 18, 20, 17 |
-| 4.2 | Replace or reissue certificates that rely on deprecated algorithms. | Checked | Checklist 16 |
-| 4.3 | Re-sign software, firmware and update packages with the new algorithms. | Checked | Checklist 21 |
+| 4.2 | Replace or reissue certificates that rely on deprecated algorithms. | N/A | Checklist 16 (nothing of this kind found to check) |
+| 4.3 | Re-sign software, firmware and update packages with the new algorithms. | Manual | Checklist 21 lists what exists; the step itself is not verified |
 | 4.4 | Install vendor updates so systems recognise future updates signed with new certificates. | Manual | Not recorded |
 | 4.5 | Update configurations to remove references to old certificate chains or trust anchors. | Manual | Not recorded |
 | 4.6 | Track which teams own each certificate or signing process. | Recorded | Context: Certificate and signing owners (1 entry) |
@@ -233,7 +233,7 @@ Fix Critical first, then High. To have your AI assistant make a change, name the
 | 5.2 | Where no update exists, contact the vendor to assess PQC readiness. | Manual | Not recorded |
 | 5.3 | Prioritise widely deployed products, internet-facing systems and shared infrastructure. | Recorded | Context: Priority systems (2 entries) |
 | 5.4 | Apply updates in a test environment before production. | Manual | Not recorded |
-| 5.5 | After upgrading, use the approved profile exclusively; do not leave non-PQC defaults. | Open | Checklist 7, 13, 14 (live check not run) |
+| 5.5 | After upgrading, use the approved profile exclusively; do not leave non-PQC defaults. | Open | Checklist 7, 13, 14 |
 | 5.6 | Record products that cannot be upgraded as a risk and escalate them to the mitigation plan. | Recorded | Context: Mitigation plan (1 entry) |
 | 6.1 | Identify the systems that cannot currently be configured or upgraded. | Recorded | Context: Mitigation plan (1 entry) |
 | 6.2 | Write a mitigation plan: product, affected algorithm, mission criticality, proposed path forward. | Recorded | Context: Mitigation plan (1 entry) |
@@ -268,6 +268,8 @@ Fix Critical first, then High. To have your AI assistant make a change, name the
 
 ---
 
-**Legend.** Result: Pass = nothing wrong found. Fail = critical or high finding. Review = medium or low finding. N/A = nothing of this kind in the repository. Not run = live check not performed or not conclusive. Severity: Critical = unsafe today. High = decryptable later, or a protection is off. Medium = signatures, certificates or runtimes to migrate. Low = minor gap. Requirement status: Checked = the listed checks ran and found nothing open. Open = findings exist, or it is recorded as not in place. Recorded = supplied by the owner in the context file, not verified by this tool. Input needed = nothing supplied. Manual = a step people carry out; no evidence recorded. Built in = part of how the report works. Not run = no result.
+**Legend.** Result: Pass = nothing wrong found. Fail = critical or high finding. Review = medium or low finding. N/A = nothing of this kind in the repository. Not run = live check not performed or not conclusive. Severity: Critical = unsafe today. High = decryptable later, or a protection is off. Medium = signatures, certificates or runtimes to migrate. Low = minor gap. Requirement status: Checked = the listed checks ran and found nothing open. Open = findings exist, or it is recorded as not in place. Recorded = supplied by the owner in the context file, not verified by this tool. Input needed = nothing supplied. N/A = nothing of this kind was found to check. Manual = a step people carry out; no evidence recorded. Built in = part of how the report works. Not run = no result.
 
-**Limits.** Pattern-based scan of the repository only. Deployed settings, secrets and systems outside the repository need the live checks or their owners' input. The probe does not test IPsec/IKE; the outbound check covers Node and Python runtimes and uses default TLS settings. A check that could not complete is shown as Not run or Info, never as Pass. Readiness assessment, not a compliance certification.
+**Limits.** Pattern-based scan of the repository only. Deployed settings, secrets and systems outside the repository need the live checks or their owners' input. The probe does not test IPsec/IKE; the outbound check covers Node and Python runtimes and uses default TLS settings. A check that could not complete is shown as Not run or Info, never as Pass. Readiness assessment, not a compliance certification or legal advice. Produced by open-source software provided as is, without warranty; confirm each result before acting on it.
+
+**Reproduce.** At the same check-in run crypto_scan.py . --profile commercial --as-of 2026-12-07 --json pqc-readiness/scan.json, then build_report.py --scan pqc-readiness/scan.json with the same context file and the same live-check files. Same check-in, date, context, live results and tool version give Report ID e07d02735087. A later date can change the findings, because releases reach end of life and certificates expire.

@@ -2,16 +2,16 @@
   "name": "pqc-readiness-skill",
   "description": "Marketplace for the pqc-readiness skill: post-quantum cryptography readiness assessment for Claude Code",
   "owner": {
-    "name": "pqc-readiness-skill contributors"
+    "name": "pqc-readiness-skill authors"
   },
   "plugins": [
     {
       "name": "pqc-readiness",
       "description": "Post-quantum cryptography readiness assessment following NSA's \"Immediate Actions to Push Toward Post-Quantum\" advisory and CNSA 2.0",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "source": "./",
       "author": {
-        "name": "pqc-readiness-skill contributors"
+        "name": "pqc-readiness-skill authors"
       }
     }
   ]

@@ -181,9 +181,12 @@ No post-quantum Wi-Fi standard exists yet, so Wi-Fi is an inventory-and-contain 
 - `probe_endpoint.py host` gives TLS versions, PQ group support (it tests each group individually),
   legacy suites and the certificate chain.
 - `outbound_check.cjs` (Node) or `outbound_check.py` (Python), run inside the deployed runtime,
-  shows what your app negotiates with each service it calls: `plaintext`, `hybrid`,
-  `classical-server` (the provider lacks the hybrid group) or `classical-client` (your runtime's
-  OpenSSL is older than 3.5). Use `env:VAR_NAME` targets so hosts and credentials are never printed.
+  shows what your app negotiates with each service it calls: `plaintext`, `hybrid` or `pq`,
+  `hybrid-available` (the server has a PQ group but this connection was classical),
+  `classical-server` (the provider refused every PQ group) or `classical-client` (your runtime's
+  OpenSSL is older than 3.5). Each connection is judged from its own protocol, cipher and group.
+  `error` with a note about post-quantum groups means the server accepts only groups the runtime
+  does not offer by default. Use `env:VAR_NAME` targets so hosts and credentials are never printed.
   To run it in a container without copying files, pipe it in, for example
   `fly ssh console -C "node -" < outbound_check.cjs` or `kubectl exec -i POD -- node - env:DATABASE_URL < outbound_check.cjs`
   (check how your platform passes stdin and arguments).

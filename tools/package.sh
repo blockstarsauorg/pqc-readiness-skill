@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 # Build dist/pqc-readiness.skill (a zip of the skill folder) for upload to claude.ai
 # (Settings > Capabilities > Skills) or for sharing as a single file.
 set -euo pipefail

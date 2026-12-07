@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The pqc-readiness-skill Authors
 /*
  * Outbound TLS check for Node.js runtimes (Action 2 of the NSA advisory: clients matter too).
  *
@@ -22,9 +24,12 @@
  * It opens its own TLS connection with this runtime's default settings. If the app configures its
  * own agent, driver options, proxy or TLS context, those can differ: check that code as well.
  *
- * Verdicts: "hybrid"                 the default handshake used a hybrid PQ group
- *           "hybrid-available"       the server accepts the hybrid group, but the default handshake used a classical one
- *           "classical-server"       the server rejected the hybrid group
+ * Each handshake is judged from its own protocol, cipher and group. The second, PQ-only handshake is used
+ * only to learn whether the server could do better; it never upgrades the verdict on the default one.
+ *
+ * Verdicts: "hybrid" / "pq"          the default handshake used a hybrid or pure PQ group
+ *           "hybrid-available"       the server accepts a PQ group, but the default handshake was classical
+ *           "classical-server"       the server refused every PQ group
  *           "inconclusive"           the hybrid test failed for another reason (timeout, reset): no conclusion
  *           "classical-client"       this Node/OpenSSL build cannot do ML-KEM (needs OpenSSL >= 3.5)
  *           "plaintext"              the URL scheme has no TLS at all
@@ -35,7 +40,8 @@
 const tls = require('tls');
 const dns = require('dns').promises;
 
-const HYBRID = 'X25519MLKEM768';
+// Every standard post-quantum TLS group: a server may offer only the larger ones.
+const PQ_OFFER = 'X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024';
 const TLS_SCHEMES = { 'https:': 443, 'wss:': 443, 'rediss:': 6379, 'amqps:': 5671, 'mqtts:': 8883, 'ldaps:': 636, 'tls:': 443 };
 const PLAIN_SCHEMES = { 'http:': 'https', 'ws:': 'wss', 'redis:': 'rediss', 'amqp:': 'amqps', 'mqtt:': 'mqtts', 'ftp:': 'sftp/ftps', 'ldap:': 'ldaps' };
 const INBAND_SCHEMES = ['postgres:', 'postgresql:', 'mysql:', 'mariadb:', 'smtp:', 'sqlserver:', 'mssql:'];
@@ -44,6 +50,18 @@ function opensslAtLeast(major, minor) {
   const m = /^(\d+)\.(\d+)/.exec(process.versions.openssl || '');
   if (!m) return false;
   return +m[1] > major || (+m[1] === major && +m[2] >= minor);
+}
+
+// The key-exchange group of one finished handshake, from that handshake's own facts.
+function groupOf(key, protocol, cipher) {
+  if (key.name) return key.name;
+  if (key.type === 'DH') return `ffdhe (${key.size} bit)`;
+  if (JSON.stringify(key) !== '{}') return JSON.stringify(key);
+  // No ephemeral key at all. Below TLS 1.3 that means a static key exchange, not a hidden PQ group.
+  if (protocol !== 'TLSv1.3') {
+    return /^(ECDHE|DHE)-/.test(String(cipher)) ? 'not reported' : 'none (RSA key transport, no forward secrecy)';
+  }
+  return 'not reported';
 }
 
 function handshake(host, port, timeout, extra) {
@@ -60,8 +78,7 @@ function handshake(host, port, timeout, extra) {
           cipher: (socket.getCipher() || {}).name,
           // Node reports no name for hybrid groups on some versions; a classical group shows its name.
           // Node gives an object with no usable fields for PQ groups; treat that as "not reported".
-          group: key.name || (key.type === 'DH' ? `ffdhe (${key.size} bit)`
-            : (JSON.stringify(key) === '{}' ? 'not reported' : JSON.stringify(key))),
+          group: groupOf(key, socket.getProtocol(), (socket.getCipher() || {}).name),
           certificateValid: socket.authorized,
         });
         socket.end();
@@ -137,40 +154,60 @@ async function resolveTarget(raw, showHosts) {
   return { label, scheme, host: shown, connectHost: host, port: port || TLS_SCHEMES[scheme] || 443 };
 }
 
+// What the default handshake itself proves, judged only from that handshake.
+function gradeDefault(def) {
+  const g = String(def.group);
+  if (def.protocol !== 'TLSv1.3') return 'classical';        // TLS 1.2 and older cannot carry a PQ group
+  if (/MLKEM/i.test(g)) return /^MLKEM/i.test(g) ? 'pq' : 'hybrid';
+  // TLS 1.3 always uses an ephemeral group. Node names every classical one; it returns nothing for PQ groups.
+  if (g === 'not reported') return 'unnamed-pq';
+  return 'classical';
+}
+
 async function check(raw, opts) {
   const t = await resolveTarget(raw, opts.showHosts);
   if (t.verdict) return t;
   const { connectHost, port } = t;
   delete t.connectHost;
   const def = await handshake(connectHost, port, opts.timeout, {});
-  if (!def.ok) return { ...t, port, verdict: 'error', note: def.error };
+  if (!def.ok) {
+    // The default connection fails. Say why when the cause is a server that takes only PQ groups this runtime
+    // does not offer by default: that is a setting to change, not a classical server.
+    if (opts.clientCapable && /ALERT|HANDSHAKE_FAILURE|NO_SHARED/i.test(String(def.error))) {
+      const pq = await handshake(connectHost, port, opts.timeout, { ecdhCurve: PQ_OFFER, minVersion: 'TLSv1.3' });
+      if (pq.ok) {
+        return { ...t, port, verdict: 'error',
+          note: `The default handshake failed (${def.error}), but one offering every post-quantum group succeeded. The server accepts only groups this runtime does not offer by default: set the group list (ecdhCurve) explicitly.` };
+      }
+    }
+    return { ...t, port, verdict: 'error', note: def.error };
+  }
   const out = { ...t, port, protocol: def.protocol, cipher: def.cipher, group: def.group, certificateValid: def.certificateValid };
+  const kind = gradeDefault(def);
+  if (kind === 'pq' || kind === 'hybrid') {
+    return { ...out, verdict: kind, note: `${def.group} was negotiated by the default handshake.` };
+  }
+  if (kind === 'unnamed-pq') {
+    out.group = 'PQ or hybrid group (name not reported by Node)';
+    return { ...out, verdict: 'hybrid', note: 'The default TLS 1.3 handshake used a PQ or hybrid group; Node does not report which one.' };
+  }
+  const used = `${def.protocol}, ${def.group}`;
   if (!opts.clientCapable) {
     return { ...out, verdict: 'classical-client',
-      note: `This runtime's OpenSSL (${process.versions.openssl}) has no ML-KEM; upgrade to a Node build with OpenSSL >= 3.5.` };
+      note: `The link is classical today (${used}). This runtime's OpenSSL (${process.versions.openssl}) has no ML-KEM; upgrade to a Node build with OpenSSL >= 3.5.` };
   }
-  // Allow ONLY the hybrid group: success proves both ends can do it; failure means the server cannot.
-  const hyb = await handshake(connectHost, port, opts.timeout, { ecdhCurve: HYBRID, minVersion: 'TLSv1.3' });
+  // Offer ONLY post-quantum groups: success proves the server has one; a refusal means it has none.
+  const hyb = await handshake(connectHost, port, opts.timeout, { ecdhCurve: PQ_OFFER, minVersion: 'TLSv1.3' });
   if (hyb.ok) {
-    const g = String(def.group);
-    if (/MLKEM/i.test(g)) {
-      return { ...out, verdict: /^MLKEM/i.test(g) ? 'pq' : 'hybrid', note: `${g} was negotiated by the default handshake.` };
-    }
-    if (g === 'not reported') {
-      // Node gives no name for PQ groups. The group is unnamed and the server accepts the hybrid, so the default
-      // handshake used a PQ or hybrid group; which one is not known.
-      out.group = 'PQ or hybrid group (name not reported by Node)';
-      return { ...out, verdict: 'hybrid', note: 'The default handshake used a PQ or hybrid group; Node does not report which one.' };
-    }
     return { ...out, verdict: 'hybrid-available',
-      note: `The server accepts ${HYBRID}, but the default handshake used ${def.group}. The link is classical today; check for an explicit ecdhCurve/group setting.` };
+      note: `The server accepts a post-quantum group, but the default handshake used ${used}. The link is classical today; check for an explicit TLS version, cipher or ecdhCurve/group setting.` };
   }
-  if (/ALERT|HANDSHAKE_FAILURE|NO_SHARED|ILLEGAL_PARAMETER/i.test(String(hyb.error))) {
+  if (/ALERT|HANDSHAKE_FAILURE|NO_SHARED|ILLEGAL_PARAMETER|PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL/i.test(String(hyb.error))) {
     return { ...out, verdict: 'classical-server',
-      note: `Server rejected ${HYBRID} (${hyb.error}); the link uses classical key exchange (${def.group}). Ask the provider for its roadmap.` };
+      note: `Server refused every post-quantum group (${hyb.error}); the link uses classical key exchange (${used}). Ask the provider for its roadmap.` };
   }
   return { ...out, verdict: 'inconclusive',
-    note: `The ${HYBRID} test did not complete (${hyb.error}); the default handshake used ${def.group}. Run it again before drawing a conclusion.` };
+    note: `The post-quantum test did not complete (${hyb.error}); the default handshake used ${used}. Run it again before drawing a conclusion.` };
 }
 
 async function main() {
@@ -197,4 +234,8 @@ async function main() {
   }, null, 1));
 }
 
-main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+// Run when started as a script, including when piped in (node - < outbound_check.cjs); not when loaded by a test.
+if (require.main === module || module.id === '[stdin]') {
+  main().catch((e) => { console.error('error:', e.message); process.exit(1); });
+}
+module.exports = { gradeDefault, groupOf };   // for the tests

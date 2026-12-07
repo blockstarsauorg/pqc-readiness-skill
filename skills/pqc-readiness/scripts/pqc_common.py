@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Shared policy tables and helpers for the pqc-readiness scripts.
 
 Severity is assigned per profile:
@@ -64,6 +66,20 @@ _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?
 _BEARER = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}")
 _URL_QUERY_SECRET = re.compile(
     r"(?i)([?&;])([A-Za-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|passwd|sig(?:nature)?|auth|credential)[A-Za-z0-9_.-]*)=[^&\s'\"]+")
+# Any other value in a URL's query string is hidden too, because services invent their own names for
+# credentials (?code=..., ?sv=...). Only settings that describe the connection itself stay readable.
+_URL_QUERY_ANY = re.compile(r"([?&])([A-Za-z0-9_.\[\]-]{1,40})=([^&\s'\"#<>)]+)")
+_URL_QUERY_KEEP = {
+    "tls", "ssl", "sslmode", "ssl-mode", "ssl_mode", "usessl", "use_ssl", "requiressl", "encrypt", "secure",
+    "trustservercertificate", "tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames",
+    "ssl_cert_reqs", "verify", "verify_ssl", "sslverify", "directconnection", "replicaset", "retrywrites",
+    "authsource", "authmechanism", "w", "charset", "version", "api-version", "v", "timeout", "connect_timeout",
+}
+_CLI_SECRET = re.compile(
+    r"(?i)(?<![\w-])(--?(?:pass(?:word|phrase|in|out)?|storepass|keypass|key-?password|pin|token|secret|api-?key)"
+    r"(?:[= ]\s*))(\"[^\"]*\"|'[^']*'|\S+)")
+_SIGN_TOOL = re.compile(r"(?i)\b(signtool|osslsigncode|jarsigner|apksigner|codesign|nuget|azuresigntool|rcodesign|gpg2?|cosign|electron-builder)\b")
+_SIGN_ARG = re.compile(r"(?i)(?<![\w/-])((?:/|-)(?:p|kp|csp|kc|ks-pass|key-pass)\s+)(\"[^\"]*\"|'[^']*'|\S+)")
 _KEY_LINE = re.compile(
     r"(?i)\b(wep_key\d*|wep_default_key|wpa_passphrase|wpa_psk|psk|sae_password|presharedkey|privatekey|passphrase|password)"
     r"(\s*[=:]\s*)(\"[^\"]*\"|\S+)")
@@ -78,6 +94,20 @@ def _redact_quoted(m: re.Match) -> str:
     if _VERSIONISH.match(m.group(3)):
         return m.group(0)
     return f"{m.group(1)}{m.group(2)}[redacted]{m.group(2)}"
+
+
+def _redact_query(m: re.Match) -> str:
+    if m.group(2).lower() in _URL_QUERY_KEEP or m.group(3) == "[redacted]":
+        return m.group(0)
+    return f"{m.group(1)}{m.group(2)}=[redacted]"
+
+
+def clean_version(ver: str) -> str:
+    """A dependency version safe to print. A version may be a URL (git, tarball, private feed): keep no query."""
+    v = str(ver).strip()
+    if "://" in v or v.startswith("git@") or "?" in v:
+        v = clean_url(v)
+    return redact(v, maxlen=80)
 
 
 def clean_url(url: str) -> str:
@@ -95,6 +125,10 @@ def redact(line: str, envlike: bool = False, maxlen: int = 180) -> str:
             s = m.group(1) + "[redacted]"
     s = re.sub(r"(://)[^/\s@'\"]+@", r"\1[redacted]@", s)                   # user, user:password or token before @
     s = _URL_QUERY_SECRET.sub(r"\1\2=[redacted]", s)                          # ?token=..., &api_key=...
+    s = _URL_QUERY_ANY.sub(_redact_query, s)                                  # ?code=..., and any other value
+    s = _CLI_SECRET.sub(r"\1[redacted]", s)                                   # --password x, -storepass x
+    if _SIGN_TOOL.search(s):
+        s = _SIGN_ARG.sub(r"\1[redacted]", s)                                 # signtool /p x
     s = _KEY_LINE.sub(r"\1\2[redacted]", s)                                   # wep_key0=..., PresharedKey = ...
     s = _JWT.sub("[redacted-jwt]", s)
     s = _BEARER.sub(lambda m: m.group(1) + "[redacted]", s)
@@ -123,6 +157,8 @@ TLS_GROUP_IDS = {
     0x0100: "ffdhe2048",
     0x0101: "ffdhe3072",
     0x0102: "ffdhe4096",
+    0x0103: "ffdhe6144",
+    0x0104: "ffdhe8192",
 }
 TLS_GROUP_BY_NAME = {v.lower(): k for k, v in TLS_GROUP_IDS.items()}
 
@@ -419,6 +455,8 @@ def parse_x509_text(text: str) -> dict:
     info["issuer"] = m.group(1).strip() if m else ""
     m = re.search(r"Not After\s*:\s*(.*)", text)
     info["not_after"] = m.group(1).strip() if m else ""
+    m = re.search(r"Not Before\s*:\s*(.*)", text)
+    info["not_before"] = m.group(1).strip() if m else ""
     m = re.search(r"Signature Algorithm:\s*(\S+)", text)
     info["signature_algorithm"] = m.group(1) if m else ""
     m = re.search(r"Public Key Algorithm:\s*(\S+)", text)
@@ -450,7 +488,12 @@ def parse_x509_text(text: str) -> dict:
     info["subject_cn"] = cn.group(1).strip() if cn else info["subject"][:60]
     icn = re.search(r"CN\s*=\s*([^,/\n]+)", info["issuer"])
     info["issuer_cn"] = icn.group(1).strip() if icn else info["issuer"][:60]
-    info["self_signed"] = bool(info["subject"]) and info["subject"] == info["issuer"]
+    # Same name is not enough: a rollover certificate carries the CA's own name but is signed by its previous key.
+    # When both key identifiers are present and differ, another key signed it.
+    ski = re.search(r"Subject Key Identifier:\s*\n\s*([0-9A-Fa-f:]{8,})", text)
+    aki = re.search(r"Authority Key Identifier:\s*\n\s*(?:keyid:)?([0-9A-Fa-f:]{8,})", text)
+    other_key = bool(ski and aki and ski.group(1).upper() != aki.group(1).upper())
+    info["self_signed"] = bool(info["subject"]) and info["subject"] == info["issuer"] and not other_key
     return info
 
 
@@ -487,6 +530,10 @@ def assess_certificate(info: dict, profile: str) -> tuple[str, str]:
     if expires and expires < (AS_OF or _today()):
         sev = worst(sev, "high")
         note = f"expired on {expires}; " + note
+    starts = expiry_date(info.get("not_before", ""))
+    if starts and starts > (AS_OF or _today()):
+        sev = worst(sev, "high")
+        note = f"not valid until {starts}; " + note
     sig = (info.get("signature_algorithm") or "").lower()
     notes = [note]
     if ("md5" in sig or "sha1" in sig) and not info.get("self_signed"):

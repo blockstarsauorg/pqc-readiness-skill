@@ -1,9 +1,10 @@
 {
  "tool": "pqc-readiness/crypto_scan",
- "version": "1.7.0",
+ "version": "1.8.0",
  "profile": "commercial",
  "generated": "sample",
  "as_of": null,
+ "scan_date": "2026-12-07",
  "openssl": "openssl",
  "projects": [
   {
@@ -146,7 +147,7 @@
      "rule": "cfg-ciphers",
      "family": "directive",
      "category": "config",
-     "algorithm": "nginx ssl_ciphers: RSA key-transport suites (no forward secrecy)",
+     "algorithm": "nginx ssl_ciphers: RSA key-transport suites (no forward secrecy): AES128-SHA",
      "purpose": "tls-config",
      "severity": "high",
      "action": 2,
@@ -160,7 +161,7 @@
      "rule": "cfg-ciphers",
      "family": "directive",
      "category": "config",
-     "algorithm": "nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled",
+     "algorithm": "nginx ssl_ciphers: Weak/broken TLS 1.2 cipher tokens enabled: DES-CBC3-SHA",
      "purpose": "tls-config",
      "severity": "critical",
      "action": 2,
@@ -389,7 +390,7 @@
      "severity": "high",
      "action": 2,
      "snippet": "const db = 'postgres://[redacted]@db.vendor-demo.io/app?sslmode=disable';",
-     "hint": "The connection is unencrypted or unauthenticated. Require TLS (sslmode=verify-full, tls=true, encrypt=true).",
+     "hint": "The connection is unencrypted. Require TLS (sslmode=verify-full, tls=true, encrypt=true).",
      "context": ""
     },
     {

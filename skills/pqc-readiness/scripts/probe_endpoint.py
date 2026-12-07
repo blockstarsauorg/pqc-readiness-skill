@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Probe live TLS and SSH endpoints for post-quantum readiness (Actions 2 and 4 of the NSA advisory).
 
 TLS (default port 443):
@@ -25,6 +27,7 @@ handshakes; nothing is sent after the handshake.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import socket
@@ -34,6 +37,7 @@ import sys
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pqc_common  # noqa: E402
 from pqc_common import (  # noqa: E402
     RANK, TLS_GROUP_IDS, assess_certificate, find_openssl, ssh_alg_severity, worst, x509_info,
 )
@@ -64,7 +68,9 @@ SIGALGS = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x060
            0x0904, 0x0905, 0x0906, 0x0203, 0x0201]
 PQ_GROUPS = [0x11EC, 0x11EB, 0x11ED, 0x0200, 0x0201, 0x0202]
 CLASSIC_GROUPS = [0x001D, 0x0017, 0x0018]
-EXTRA_GROUPS = [0x0019, 0x001E, 0x0100, 0x0101]     # secp521r1, x448, ffdhe2048, ffdhe3072: tested one by one
+# secp521r1, x448 and every finite-field group: tested one by one. All of them are in the first offer too,
+# so a server that has TLS 1.3 with only one of these is not mistaken for a server without TLS 1.3.
+EXTRA_GROUPS = [0x0019, 0x001E, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104]
 VERSION_NAMES = {0x0300: "SSLv3", 0x0301: "TLS 1.0", 0x0302: "TLS 1.1", 0x0303: "TLS 1.2", 0x0304: "TLS 1.3"}
 ALERTS = {40: "handshake_failure", 47: "illegal_parameter", 70: "protocol_version", 71: "insufficient_security",
           80: "internal_error", 112: "unrecognized_name", 109: "missing_extension", 50: "decode_error"}
@@ -201,6 +207,10 @@ def probe_tls(host: str, port: int, timeout: float, profile: str, openssl: str |
             add("high", "No hybrid/PQ TLS group", f"Key exchange is classical only (harvest-now-decrypt-later). Enable {fix}.")
         elif profile == "cnsa2" and not any("1024" in g for g in pq):
             add("low", f"PQ groups: {', '.join(pq)}", "Hybrid supported, but CNSA 2.0 requires ML-KEM-1024 (SecP384r1MLKEM1024).")
+        elif profile == "cnsa2" and "MLKEM1024" not in pq:
+            # the same answer the static scan gives for this configuration
+            add("low", f"PQ groups: {', '.join(pq)}",
+                "Hybrid per RFC 10024; the CNSA 2.0 TLS profile itself selects pure ML-KEM-1024 (MLKEM1024).")
         else:
             add("ok", f"PQ groups: {', '.join(pq)}", f"Server picks {picked} when a PQ group is offered first.")
         if profile == "cnsa2":
@@ -233,8 +243,13 @@ def probe_tls(host: str, port: int, timeout: float, profile: str, openssl: str |
     if all(silent(r) for r in (r12, rr, rw)):
         res["versions"]["TLS 1.2"] = None            # no answer: not tested, which is different from "not accepted"
         add("info", "TLS 1.2 support not determined", "The server gave no clear answer to the TLS 1.2 test handshakes.")
+    elif any(accepted(r, 0x0303) for r in (r12, rr, rw)):
+        res["versions"]["TLS 1.2"] = True
+    elif any(silent(r) for r in (r12, rr, rw)):
+        res["versions"]["TLS 1.2"] = None            # some tests refused, some never answered: not a clear "no"
+        add("info", "TLS 1.2 support not determined", "Some TLS 1.2 test handshakes got no answer; run the probe again.")
     else:
-        res["versions"]["TLS 1.2"] = any(accepted(r, 0x0303) for r in (r12, rr, rw))
+        res["versions"]["TLS 1.2"] = False
     if accepted(r12, 0x0303):
         res["tls12_cipher"] = SUITE_NAMES.get(r12.get("cipher"), f"0x{r12.get('cipher', 0):04x}")
         if res["tls12_cipher"].startswith("DHE-"):
@@ -251,17 +266,19 @@ def probe_tls(host: str, port: int, timeout: float, profile: str, openssl: str |
         rn = raw_hello(host, port, timeout, TLS12_NON_CNSA1, CLASSIC_GROUPS, False)
         if accepted(rn, 0x0303):
             add("medium", "TLS 1.2 accepts non-CNSA 1.0 suites",
-                f"{SUITE_NAMES.get(rn.get('cipher'), '')}: where TLS 1.2 must stay, allow only ECDHE/DHE with AES-256-GCM-SHA384.")
+                f"{SUITE_NAMES.get(rn.get('cipher'), '')}: where TLS 1.2 must stay, allow only ECDHE with AES-256-GCM-SHA384 (RFC 10015 rules out finite-field DHE).")
     if legacy:
-        seen, answered = set(), False
+        seen, answered, unanswered = set(), False, False
         for ver in (0x0302, 0x0301):
             r = raw_hello(host, port, timeout, LEGACY_SUITES + TLS12_WEAK, CLASSIC_GROUPS, False, legacy_version=ver)
             answered = answered or not silent(r)
+            unanswered = unanswered or silent(r)
             got = r.get("version") if r.get("result") == "server_hello" else None
             if got and got <= 0x0302:   # server may answer a 1.1 hello with 1.0; record what it actually chose
                 seen.add(got)
         for ver, name in ((0x0302, "TLS 1.1"), (0x0301, "TLS 1.0"), (0x0300, "SSLv3")):
-            res["versions"][name] = (ver in seen) if answered else None
+            # "not accepted" is only claimed when every legacy test got a clear answer
+            res["versions"][name] = True if ver in seen else (None if unanswered or not answered else False)
             if ver in seen:
                 add("critical", f"{name} accepted", "Disable everything below TLS 1.2.")
 
@@ -303,6 +320,15 @@ def probe_tls(host: str, port: int, timeout: float, profile: str, openssl: str |
         except (OSError, ssl.SSLError) as e:
             handshake_error = str(e)
             break
+    # Cross-check: the test handshake offers a fixed list of groups. If the local TLS library still reached
+    # TLS 1.3, the refusal was about the offer, not the protocol, so "not supported" would be wrong.
+    if res["versions"].get("TLS 1.3") is False and (res.get("negotiated") or {}).get("version") == "TLSv1.3":
+        res["versions"]["TLS 1.3"] = True
+        F[:] = [f for f in F if f["what"] != "TLS 1.3 not supported"]
+        add("info", "TLS 1.3 supported; key-exchange groups not determined",
+            "The server refused the group test but completed TLS 1.3 with the local TLS library"
+            + (f" using {res['negotiated']['group']}" if res["negotiated"].get("group") else "")
+            + ". Its groups are outside the tested list; check them on the server.")
     if verify_error:
         add("high", "Certificate verification failed", verify_error, action=4)
     if not chain and handshake_error:
@@ -452,7 +478,17 @@ def main(argv=None):
     ap.add_argument("--json")
     ap.add_argument("--md")
     ap.add_argument("--openssl")
+    ap.add_argument("--as-of", metavar="YYYY-MM-DD",
+                    help="judge certificate dates as of this day (default: today); use the scan's date to match it")
     args = ap.parse_args(argv)
+    if args.as_of:
+        try:
+            if datetime.date.fromisoformat(args.as_of).isoformat() != args.as_of:
+                raise ValueError
+        except ValueError:
+            ap.error(f"--as-of must be a real date written as YYYY-MM-DD, not {args.as_of!r}")
+        pqc_common.AS_OF = args.as_of
+    checked_on = args.as_of or datetime.date.today().isoformat()
     openssl = find_openssl(args.openssl)
     results = []
     for t in args.targets:
@@ -462,6 +498,8 @@ def main(argv=None):
             results.append(probe_ssh(host, port, args.timeout, args.profile))
         else:
             results.append(probe_tls(host, port, args.timeout, args.profile, openssl, not args.no_legacy))
+    for r in results:
+        r["checked_on"] = checked_on                  # the day certificate dates were judged against
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(results, fh, indent=1)

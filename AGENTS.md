@@ -24,3 +24,7 @@ The report must be built with `scripts/build_report.py`; never write it by hand.
 - On release, update the version in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`
   and `CHANGELOG.md`; a test checks they agree.
 - `install.sh` must keep working on macOS's bash 3.2: no associative arrays or `mapfile`.
+- The project is licensed under Apache 2.0. New source files start with an
+  `SPDX-License-Identifier: Apache-2.0` line. `skills/pqc-readiness/LICENSE.txt` and `NOTICE.txt`
+  must stay identical to the root `LICENSE` and `NOTICE`; a test checks this. Do not add third-party
+  code without recording it in `NOTICE`.

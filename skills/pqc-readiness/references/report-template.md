@@ -54,7 +54,7 @@ reworded from one report to the next, so two reports can be compared row by row.
 | Section | Content |
 |---|---|
 | Header | Report ID, profile, tool version; project, check-in (commit and date, plus any uncommitted changes and any scanned files that are not part of the commit), owner, files read |
-| 1. Result | One of ACTION REQUIRED, PLAN REQUIRED, NO ISSUES FOUND IN CHECKS RUN; counts per severity; checks passed |
+| 1. Result | One of ACTION REQUIRED, PLAN REQUIRED, NO ISSUES FOUND IN CHECKS RUN, NOTHING CHECKED (no file was read); counts per severity; checks passed |
 | 2. Checklist | All 27 checks, grouped under the advisory's six steps: what is checked, result, detail |
 | 3. Findings | Numbered (F-001 …), worst first, priority systems first within a severity: severity, step, priority system, finding, location, one-line fix |
 | 3.1 What to do | One row per kind of problem found: the findings it covers, two to four plain steps, and how to confirm the fix. Fixed text from a catalogue in the script |
@@ -73,7 +73,8 @@ Fixed vocabulary:
 - **Requirement status:** *Checked* (the listed checks ran and nothing is open), *Open* (findings
   exist, or the owner recorded it as not in place), *Recorded* (supplied in the context file; this
   tool cannot verify it), *Input needed* (nothing supplied), *Manual* (a step people carry out, with
-  no evidence recorded), *Built in*, *Not run*. The Evidence column says where the answer comes
+  no evidence recorded), *N/A* (nothing of this kind was found to check), *Built in*, *Not run*
+  (no result, or the statement needs a live check that was not run). The Evidence column says where the answer comes
   from: checklist numbers, a context key, or the evidence text the owner supplied.
 - **Fix:** one fixed line, chosen by check, severity and protocol. The report contains no free-form advice.
 
@@ -141,8 +142,9 @@ Everything the scan cannot know goes here. All keys are optional. Keep values sh
 | `mitigation` | The plan of action for what cannot be fixed now, with the advisory's fields: system, owner, affected `algorithm`, mission `criticality`, `interim` measure, `path` forward, `milestone`, `status`. |
 | `project` (inside any `dismissed`, `mitigation` or `priority_systems` entry) | For a scan of several projects: the project the entry belongs to, as named in the report. Without it the entry applies to every project. |
 | `notes` | Short paragraphs for anything else, such as provider-controlled items. |
-| `evidence` | Evidence for a specific advisory statement, keyed by its reference in section 6, for example `{"5.4": "Staged on 2026-12-01, ticket OPS-112"}`. Turns *Manual* or *Input needed* into *Recorded* and is shown in the Evidence column. |
-| `confirmed_none` | A list of context keys the owner has reviewed and confirmed are empty, for example `["mitigation"]` when nothing needs a plan. Without it, an empty key reads as *Input needed*. |
+| `evidence` | Evidence for a specific advisory statement, keyed by its reference in section 6, for example `{"5.4": "Staged on 2026-12-01, ticket OPS-112"}`. Turns *Manual* or *Input needed* into *Recorded* and is shown in the Evidence column. Evidence that says the step is not done ("Not tested yet") shows as *Open*. For several projects, give one text per project: `{"5.4": {"north/api": "Staged, OPS-112"}}`; use `"*"` for the rest. |
+| `confirmed_none` | A list of context keys the owner has reviewed and confirmed are empty, for example `["mitigation"]` when nothing needs a plan. Without it, an empty key reads as *Input needed*. For one project only, use `{"key": "mitigation", "project": "north/api"}`. |
+| Per-project text | `isolation`, `detection` and the other single-text keys may be an object keyed by project name (`{"north/api": "segmented", "*": "none"}`). List entries with a `project` key are shown only in that project's section. |
 
 A text value that says the thing is absent ("None", "Not deployed", "TBD") is reported as *Open*,
 not as *Recorded*: writing down that detection is not deployed does not complete the step.
@@ -174,7 +176,13 @@ A different report for the same check-in always has a reason, and only these:
 | A runtime passed its published end-of-life date | That runtime becomes a finding. Pin with `crypto_scan.py --as-of YYYY-MM-DD` to reproduce an older report exactly |
 | The tool version changed | Shown in the header; rules or wording may differ |
 
-Nothing else varies: there are no timestamps, machine names or absolute paths in the report.
+Nothing else varies: there are no machine names, branch names or absolute paths in the report.
+
+The header shows one date, "End-of-life judged as of": the day of the scan, or the date fixed with
+`--as-of`. Runtime end-of-life and certificate expiry are judged against it. It is shown so the
+reader knows when the judgement was made, and it is deliberately not part of the Report ID. Scanning
+the same check-in on a later day therefore gives the same Report ID and the same findings; only that
+one header line differs. For a byte-identical file, fix the date with `--as-of`.
 
 ## 7. Chat summary
 

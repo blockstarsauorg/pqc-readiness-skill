@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 # Install the pqc-readiness skill for Claude Code and other AI coding tools.
 #
 #   ./install.sh                         Claude Code, current user (~/.claude/skills)
@@ -32,7 +34,7 @@ FORCE=0
 UNINSTALL=0
 LIST=0
 
-usage() { sed -n '2,23p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,25p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 
 # Prints the skills folder for a target. $1 = target, $2 = project dir or empty.
 target_root() {
@@ -51,11 +53,12 @@ target_root() {
 # Only the YAML frontmatter counts: a "name:" line in the body of some other skill does not.
 is_this_skill() {
   [ -f "$1/SKILL.md" ] || return 1
+  # The header must open on line 1, name this skill, and be closed. A header that never closes is not ours.
   awk -v want="name: $SKILL_NAME" '
-    NR == 1 { if ($0 != "---") exit 1; next }
-    $0 == "---" { exit (found ? 0 : 1) }
+    NR == 1 { if ($0 != "---") { bad = 1; exit } next }
+    $0 == "---" { closed = 1; exit }
     $0 == want { found = 1 }
-    END { if (NR < 2) exit 1 }
+    END { exit (!bad && closed && found) ? 0 : 1 }
   ' "$1/SKILL.md"
 }
 
@@ -149,27 +152,71 @@ echo "$ROOTS" | while IFS= read -r root; do
   fi
 done
 
-echo "$ROOTS" | while IFS= read -r root; do
+# Install in three passes so that a failure at any destination leaves every destination as it was:
+#   1. copy the new version next to each destination, 2. swap them all in, 3. only then drop the old versions.
+STAGED=""
+SWAPPED=""
+undo_all() {
+  printf '%s\n' "$SWAPPED" | while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    rm -rf "$root/$SKILL_NAME"
+    if [ -e "$root/.$SKILL_NAME.previous.$$" ]; then mv "$root/.$SKILL_NAME.previous.$$" "$root/$SKILL_NAME"; fi
+  done
+  printf '%s\n' "$STAGED" | while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    rm -rf "$root/.$SKILL_NAME.installing.$$"
+  done
+}
+
+while IFS= read -r root; do
   dest="$root/$SKILL_NAME"
   stage="$root/.$SKILL_NAME.installing.$$"
-  mkdir -p "$root"
-  rm -rf "$stage"
-  cp -R "$SRC" "$stage"                    # copy first; the old version is removed only after this succeeds
-  find "$stage" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
-  is_this_skill "$stage" || { rm -rf "$stage"; echo "error: the copy at $stage is incomplete; $dest was left as it was." >&2; exit 1; }
-  backup="$root/.$SKILL_NAME.previous.$$"
-  rm -rf "$backup"
-  if [ -e "$dest" ]; then mv "$dest" "$backup"; fi          # keep the old version until the new one is in place
-  if mv "$stage" "$dest"; then
-    rm -rf "$backup"
-  else
-    if [ -e "$backup" ]; then mv "$backup" "$dest"; fi      # put the old version back
-    rm -rf "$stage"
-    echo "error: could not install to $dest; the previous version was restored." >&2
+  STAGED="${STAGED:+$STAGED
+}$root"
+  if ! { mkdir -p "$root" && rm -rf "$stage" && cp -R "$SRC" "$stage"; }; then
+    undo_all
+    echo "error: could not copy the skill to $root; nothing was changed." >&2
     exit 1
   fi
-  echo "Installed pqc-readiness to $dest"
-done
+  find "$stage" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+  if ! is_this_skill "$stage"; then
+    undo_all
+    echo "error: the copy at $stage is incomplete; nothing was changed." >&2
+    exit 1
+  fi
+done <<EOF
+$ROOTS
+EOF
+
+while IFS= read -r root; do
+  dest="$root/$SKILL_NAME"
+  stage="$root/.$SKILL_NAME.installing.$$"
+  backup="$root/.$SKILL_NAME.previous.$$"
+  rm -rf "$backup"
+  if [ -e "$dest" ] && ! mv "$dest" "$backup"; then
+    undo_all
+    echo "error: could not replace $dest; every destination was left as it was." >&2
+    exit 1
+  fi
+  if mv "$stage" "$dest"; then
+    SWAPPED="${SWAPPED:+$SWAPPED
+}$root"
+  else
+    if [ -e "$backup" ]; then mv "$backup" "$dest"; fi      # put this one back, then the ones already swapped
+    undo_all
+    echo "error: could not install to $dest; every destination was left as it was." >&2
+    exit 1
+  fi
+done <<EOF
+$ROOTS
+EOF
+
+while IFS= read -r root; do
+  rm -rf "$root/.$SKILL_NAME.previous.$$"
+  echo "Installed pqc-readiness to $root/$SKILL_NAME"
+done <<EOF
+$ROOTS
+EOF
 
 command -v python3 >/dev/null 2>&1 || echo "note: python3 was not found; the skill's scripts need Python 3.9 or newer."
 command -v openssl >/dev/null 2>&1 || echo "note: openssl was not found; certificate details will be skipped."

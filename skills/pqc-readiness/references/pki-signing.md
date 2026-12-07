@@ -33,9 +33,9 @@ openssl x509 -in pq-root.crt -noout -text | grep -E "Public Key Algorithm|Signat
 ```
 
 Keep root keys offline or in an HSM. Check that your HSM/KMS supports ML-DSA before committing to a
-design. Composite/hybrid certificates (classical + ML-DSA in one cert) are specified by the IETF; check the current
-publication status and, more importantly, whether your CA, libraries and clients implement it. Use
-them only if both ends are known to implement the same specification.
+design. Composite certificates (a classical algorithm and ML-DSA combined into one signature) are specified in
+RFC 10073, "Composite ML-DSA for Use in X.509 Public Key Infrastructure" (Standards Track, November 2026). Check
+whether your CA, libraries and clients implement it. Use them only if both ends are known to implement it.
 
 ## 2. Action 4: certificate review and replacement
 

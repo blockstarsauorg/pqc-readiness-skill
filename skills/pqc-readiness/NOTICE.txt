@@ -1,0 +1,22 @@
+pqc-readiness-skill
+Copyright 2026 The pqc-readiness-skill Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This software is provided "AS IS", without warranties or conditions of any
+kind. It is a community open-source project. It is not a product, service
+or official publication of any company or organisation, including any
+organisation whose account hosts the source code and the employer of any
+author. No author, contributor, employer or host offers support for it or
+accepts responsibility or liability for its use or its results. See
+sections 7 and 8 of the License.
+
+This is an independent work. It is not affiliated with, endorsed by, or
+sponsored by the U.S. National Security Agency or any government body.
+It refers to the public NSA Cybersecurity Advisory "Immediate Actions to
+Push Toward Post-Quantum" (PP-26-4956) and to public standards; it does
+not include or redistribute those documents.
+
+This software contains no third-party code. Its scripts use only the
+Python and Node.js standard libraries and call the `openssl` and `git`
+command-line tools when they are installed.

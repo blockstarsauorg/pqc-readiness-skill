@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.8.0 (2026-12-07)
+
+Fixes from the third independent review, plus the licence change.
+
+Security and correctness:
+
+- Secrets: every value in a URL query string is now hidden in output, except settings that describe the
+  connection (`tls`, `sslmode` and similar). Passwords passed to signing tools (`signtool /p`, `-storepass`,
+  `-passin`) are hidden. A dependency version that is a URL is stored without its query string.
+- Outbound check: each handshake is judged from its own protocol, cipher and group. A TLS 1.2 link with RSA key
+  transport can no longer be reported as hybrid. The post-quantum test offers every standard PQ group, so a
+  server with only ML-KEM-1024 or the P-384 hybrid is not called classical.
+- Installer: a `SKILL.md` whose header never closes is not treated as this skill, so another skill's folder
+  cannot be removed. Installing to several targets is all-or-nothing.
+- Report: nothing is shown green unless it was checked. A scan that read no files gives NOTHING CHECKED.
+  A requirement with nothing to inspect shows N/A; one that needs a live check shows Not run; re-signing
+  shows Manual. Evidence text that says "not tested" counts as Open.
+- Guidance is chosen by what failed: an expired live certificate gets certificate steps, SSH ciphers get SSH
+  steps, Kerberos gets its own steps, and the strict profile gets its own TLS group and cipher instructions.
+  Password hashing advice names real password hashes. Application encryption is no longer told to "use TLS
+  instead" when the data is stored. Key guidance starts with finding out what the key is.
+- Certificates: not-yet-valid certificates are reported. A rollover certificate signed by another key is no
+  longer treated as self-signed. A bundle larger than 400 certificates says it was only partly inspected.
+  Titles name the issuer and the affected bundle members.
+- Scanner: files that sit outside every discovered project are scanned as part of the root. The scanner never
+  reads its own output. `--as-of` rejects anything that is not a real date. `--fail-on` exits 2 when no file
+  was read. Each MongoDB address is judged by its own options. `TrustServerCertificate=true` is reported as an
+  unverified certificate, not as encryption switched off. Image tags with a registry port are read,
+  `python:3` is no longer read as Python 3.0, `Containerfile` is recognised, older Node releases have dates.
+- Probe: all finite-field groups are in the first offer, results that got no answer stay "not determined"
+  instead of "no", and a real TLS 1.3 handshake overrides a refused group test. New `--as-of`; the report
+  shows the probe's date when it differs from the scan's.
+- Portfolio: context and evidence can be given per project and are shown only in that project's section.
+- The report lists every finding ID in section 3.1, and its reproduce command no longer writes into the
+  scanned folder.
+
+Other changes:
+
+- Licence changed from MIT to Apache 2.0, with a NOTICE file. Copyright is held by the project's authors;
+  no company is named and none is responsible for the project. The
+  licence and notice are also shipped inside the skill folder, and source files carry an SPDX line.
+  Versions 1.6.0 and 1.7.0 remain available under MIT.
+- README: new "Disclaimer and authorised use" section. New SECURITY.md.
+- The report's Limits line now says the report comes with no warranty and must be confirmed before acting.
+- Report (HTML): a passing result is shown in green: Pass in the checklist, Checked in the advisory
+  requirements, and the result line when no issues are found. Failures stay red.
+- Report: "End-of-life judged as of" shows the actual date (the day of the scan, or the date fixed
+  with `--as-of`) where it used to say only "date of scan". The date is not part of the Report ID.
+
 ## 1.7.0 (2026-12-07)
 
 - Report: new section 3.1 "What to do". For each kind of problem found it lists the findings it

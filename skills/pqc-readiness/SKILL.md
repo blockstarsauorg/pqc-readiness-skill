@@ -1,5 +1,6 @@
 ---
 name: pqc-readiness
+license: Apache-2.0
 description: >-
   Assess and drive a post-quantum cryptography (PQC) migration following NSA's Cybersecurity
   Advisory "Immediate Actions to Push Toward Post-Quantum" (Dec 2026) and CNSA 2.0. Inventories

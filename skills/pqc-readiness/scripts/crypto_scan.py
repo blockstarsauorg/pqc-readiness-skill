@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Static cryptography inventory for one or many projects (Action 1 of the NSA advisory
 "Immediate Actions to Push Toward Post-Quantum").
 
@@ -34,12 +36,13 @@ from collections import Counter, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pqc_common  # noqa: E402  (after the path line, so `python3 -I` finds it)
 from pqc_common import (  # noqa: E402
+    clean_version,
     RANK, SEVERITIES, assess_certificate, assess_public_key, assess_cipher_string, assess_group_list,
     assess_protocol_tokens, assess_ssh_kex_list, downgrade, find_openssl, normalize_protocol,
     clean_url, redact, ssh_alg_severity, worst, x509_info,
 )
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 ACTIONS = {
     1: "Inventory",
@@ -305,8 +308,13 @@ def classify_plain_url(url: str, line: str = ""):
             f"URL built with an unencrypted scheme; make sure deployed values use {secure}."
     if _LOOPBACK.match(host) or _NAMESPACE_HOST.search(host):
         return None
-    if scheme == "mongodb" and re.search(r"(?i)[?&](?:tls|ssl)=true", url + " " + line):
-        return None                                        # also covers multi-host URIs, where the options follow a comma
+    if scheme == "mongodb":
+        # Only this URL's own options count: another address on the same line may be the one with TLS.
+        # A multi-host URI continues after the comma, so read on to the end of the token.
+        at = line.find(url)
+        whole = re.match(r"[^\s\"'`<>]+", line[at:]).group(0) if at >= 0 else url
+        if re.search(r"(?i)[?&](?:tls|ssl)=true", whole):
+            return None
     is_ip = bool(re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host)) or ":" in host
     internal = (is_ip and bool(_PRIVATE_IP.match(host))) or (not is_ip and ("." not in host or bool(_INTERNAL_SUFFIX.search(host))))
     if internal:
@@ -380,7 +388,9 @@ rule("pqc-kyber-draft", "pqc-kem", 1, "pqc", "Pre-standard Kyber", ("low", "medi
      r"(?i:\bKyber(?:512|768|1024)?\b|X25519Kyber768(?:Draft00)?|CRYSTALS-Kyber)",
      hint="Pre-standard Kyber drafts are obsolete; migrate to ML-KEM (FIPS 203).")
 rule("pqc-sig-cnsa", "pqc-sig", 3, "pqc", "ML-DSA-87 / LMS / XMSS", ("ok", "ok"), 4,
-     r"(?i:ML-?DSA-?87|MLDSA87|ml_dsa_87)|(?i:\bHSS/LMS\b|\bLMS[-_ ](?:signature|OTS|public key|private key)\b)|\bLMS_SHA256\w*|\blms-sha256\w*|\bHSS_\w+|\bXMSS(?:MT)?\b|SP 800-208")
+     r"(?i:ML-?DSA-?87|MLDSA87|ml_dsa_87)|(?i:\bHSS/LMS\b|\bLMS[-_ ](?:signature|OTS|public key|private key)\b)|\bLMS_SHA256\w*|\blms-sha256\w*|\bHSS_\w+|\bXMSS(?:MT)?\b|SP 800-208",
+     hint="ML-DSA-87 is the general-purpose signature. LMS and XMSS are approved for software and firmware signing only; "
+          "do not use them for tokens, documents or TLS.")
 rule("pqc-sig", "pqc-sig", 2, "pqc", "ML-DSA / SLH-DSA / FN-DSA", ("ok", "low"), 4,
      r"(?i:\bML-?DSA(?:-?(?:44|65))?\b|\bMLDSA(?:44|65)?\b|\bml_dsa\w*|SLH-?DSA|SLHDSA|slh_dsa|SPHINCS\+?|FN-DSA|Falcon-?(?:512|1024))|MlDsa\w*",
      hint="PQ signature present; CNSA 2.0 requires ML-DSA-87 (or LMS/XMSS for firmware).")
@@ -509,8 +519,12 @@ rule("jwt-none", "jwt-none", 1, "hygiene", "JWT 'none' algorithm allowed", ("cri
 rule("plaintext-url", "plaintext", 1, "transport", "Plaintext connection", None, 2,
      r"\b(?i:http|ws|ftp|redis|amqp|mqtt|ldap|mongodb)://[^\s\"'`<>)\]},;\\]+", handler=h_plaintext, suppress=("saml",))
 rule("db-tls-off", "db-tls", 1, "transport", "Database/TLS explicitly disabled in connection settings", ("high", "high"), 2,
-     r"(?i:\bsslmode\s*=\s*(?:disable|allow)\b|[?&;](?:ssl|tls|useSSL|encrypt)\s*=\s*false\b|\bTrustServerCertificate\s*=\s*true\b)",
-     hint="The connection is unencrypted or unauthenticated. Require TLS (sslmode=verify-full, tls=true, encrypt=true).")
+     r"(?i:\bsslmode\s*=\s*(?:disable|allow)\b|[?&;](?:ssl|tls|useSSL|encrypt)\s*=\s*false\b)",
+     hint="The connection is unencrypted. Require TLS (sslmode=verify-full, tls=true, encrypt=true).")
+rule("db-tls-noverify", "db-tls-verify", 1, "hygiene", "Database certificate not verified (TrustServerCertificate=true)", ("high", "high"), 2,
+     r"(?i:\bTrustServerCertificate\s*=\s*(?:true|yes)\b)",
+     hint="The link may be encrypted, but the server's certificate is not checked, so an attacker on the path can pose as "
+          "the database. Set TrustServerCertificate=false and trust the server's CA.")
 # --- key material (content based)
 rule("private-key", "key-material", 1, "key-material", "Private key", None, 4,
      r"-----BEGIN (?:(?P<kt>RSA|EC|DSA|OPENSSH|ENCRYPTED|ML-DSA|ML-KEM) )?PRIVATE KEY-----", handler=h_privkey)
@@ -636,7 +650,7 @@ def assess_directive(kind, label, value, lines, idx, profile):
         out.append((sev, f"{label}: {', '.join(toks) or '?'}", "key-establishment", note, 2))
     elif kind == "ciphers":
         for sev, note in assess_cipher_string(v, profile) or [("info", "TLS 1.2 cipher list has no broken tokens (TLS 1.3 suites are separate).")]:
-            title = label if sev == "info" else f"{label}: {note.split(':')[0]}"
+            title = label if sev == "info" else f"{label}: {note}"          # the title names the suites to remove
             out.append((sev, title, "tls-config", note, 2))
     elif kind == "ssh-kex":
         algs = v.lstrip("+-^").split(",")
@@ -1038,6 +1052,10 @@ def assess_runtime(kind: str, value: str, where: str) -> tuple[str, str] | None:
                            f"short support window. Confirm it is still supported.")
         return "info", (f"Node {value} ({where}): TLS uses the bundled OpenSSL; hybrid ML-KEM needs OpenSSL >= 3.5 "
                         f"(check `node -p process.versions.openssl`).")
+    if kind == "python" and v and not re.search(r"\d+\.\d+", value):
+        # "python:3" follows the newest 3.x: it is not Python 3.0, and its support cannot be judged from the tag
+        return "info", (f"Python {value} ({where}): no minor version is fixed, so this follows the newest release. "
+                        f"Pin a minor version (for example 3.13) so builds are repeatable.")
     if kind == "python" and v:
         eol = PYTHON_EOL.get(v[:2])
         if eol is None and v[:2] < min(PYTHON_EOL):
@@ -1054,7 +1072,9 @@ def assess_runtime(kind: str, value: str, where: str) -> tuple[str, str] | None:
 AS_OF = None   # set by --as-of to pin end-of-life checks to a date (YYYY-MM-DD)
 
 # End-of-life dates (upstream release schedules). Versions newer than the table are treated as supported.
-NODE_EOL = {10: "2021-04-30", 12: "2022-04-30", 14: "2023-04-30", 16: "2023-09-11", 17: "2022-06-01", 18: "2025-04-30", 19: "2023-06-01", 20: "2026-04-30", 21: "2024-06-01",
+NODE_EOL = {4: "2018-04-30", 5: "2016-06-30", 6: "2019-04-30", 7: "2017-06-30", 8: "2019-12-31", 9: "2018-06-30",
+            11: "2019-06-01", 13: "2020-06-01", 15: "2021-06-01",
+            10: "2021-04-30", 12: "2022-04-30", 14: "2023-04-30", 16: "2023-09-11", 17: "2022-06-01", 18: "2025-04-30", 19: "2023-06-01", 20: "2026-04-30", 21: "2024-06-01",
             22: "2027-04-30", 23: "2025-06-01", 24: "2028-04-30", 25: "2026-06-01", 26: "2029-04-30"}
 PYTHON_EOL = {(3, 8): "2024-10-07", (3, 9): "2025-10-31", (3, 10): "2026-10-31", (3, 11): "2027-10-31",
               (3, 12): "2028-10-31", (3, 13): "2029-10-31", (3, 14): "2030-10-31"}
@@ -1067,7 +1087,7 @@ NEW_OS = re.compile(r"(?i)(trixie|debian:13|alpine:3\.(?:2[2-9]|[3-9]\d)\b)")
 
 def image_runtime(image: str) -> tuple[str, str] | None:
     """Language runtime named by an image tag, e.g. node:20, org/node-caged:25-alpine, python:3.12-slim."""
-    m = re.match(r"(?i)(?:[\w.\-]+/)*(node|python|golang|go)([\w-]*)[:@]v?(\d+(?:\.\d+)?)", image)
+    m = re.match(r"(?i)(?:[\w.\-]+(?::\d+)?/)*(node|python|golang|go)([\w-]*)[:@]v?(\d+(?:\.\d+)?)", image)
     if not m:
         return None
     lang, suffix, ver = m.group(1).lower(), m.group(2), m.group(3)
@@ -1220,12 +1240,15 @@ def scan_text_lines(lines, rel, kind, profile, findings, envlike):
                                  snippet=snippet, hint=hint))
 
 
+MAX_BUNDLE = 400        # certificates read from one file; a larger file is reported as partly inspected
+
+
 def scan_cert_blocks(text, rel, profile, openssl, certs):
     blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", text, re.S)
     if not blocks:
         return
     infos = []
-    for b in blocks[:400]:
+    for b in blocks[:MAX_BUNDLE]:
         info = x509_info(b.encode(), openssl)
         infos.append(info)
     if len(blocks) > 8:
@@ -1237,13 +1260,22 @@ def scan_cert_blocks(text, rel, profile, openssl, certs):
         weak = [i for i, a in assessed if i.get("is_ca") and "base size" in a[1]]
         broken = [i for i, a in assessed if a[0] in ("critical", "high") and i not in weak]
         sev = worst(*[a[0] for i, a in assessed if i in weak or i in broken]) if (weak or broken) else "info"
-        extra = f". {len(weak)} of {len(blocks)} CA certificates are below RSA-3072 / P-384" if weak else ""
+        attention = []
+        if weak:
+            attention.append(f"{len(weak)} of {len(blocks)} CA certificates are below RSA-3072 / P-384")
         if broken:
-            extra += (f". {len(broken)} member(s) need attention (expired, weak key or SHA-1/MD5 signature), e.g. "
-                      + ", ".join(sorted(i["subject_cn"] for i in broken)[:3]))
+            names = sorted(i["subject_cn"] for i in broken)
+            attention.append(f"{len(broken)} member{'s' if len(broken) != 1 else ''} need attention (expired, not yet valid, "
+                             "weak key or SHA-1/MD5 signature): " + ", ".join(names[:5])
+                             + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+        if len(blocks) > MAX_BUNDLE:
+            attention.append(f"only the first {MAX_BUNDLE} of {len(blocks)} certificates were inspected")
+            sev = worst(sev, "low")                 # an uninspected part is never reported as clean
+        extra = "".join(". " + a for a in attention)
         certs.append(dict(file=rel, count=len(blocks), bundle=True, severity=sev,
                           note="Trust-store/CA bundle: " + ", ".join(f"{k} x{v}" for k, v in sorted(hist.items(), key=lambda kv: (-kv[1], kv[0]))[:6]) + extra,
-                          subject_cn="(bundle)", key="", signature="", not_after="", is_ca=True, weak_cas=len(weak)))
+                          subject_cn="(bundle)", key="", signature="", not_after="", is_ca=True, weak_cas=len(weak),
+                          attention="; ".join(attention)))
         return
     for idx, info in enumerate(infos):
         if not info:
@@ -1261,15 +1293,28 @@ def scan_cert_blocks(text, rel, profile, openssl, certs):
                           not_after=info["not_after"], is_ca=info["is_ca"], self_signed=info["self_signed"]))
 
 
-def scan_project(root: str, profile: str, args, openssl) -> dict:
+def is_own_output(full: str, fn: str, own: set) -> bool:
+    """A file this tool wrote: the paths given to --json/--md, or any saved scan result."""
+    if os.path.abspath(full) in own:
+        return True
+    if fn.endswith(".json"):
+        try:
+            with open(full, "rb") as fh:
+                return b'"tool": "pqc-readiness/' in fh.read(200)
+        except OSError:
+            return False
+    return False
+
+
+def scan_project(root: str, profile: str, args, openssl, skip_dirs=()) -> dict:
     proj = dict(name=os.path.basename(os.path.normpath(root)), path=root, origin=git_origin(root),
                 git=git_info(root), languages=Counter(), files_scanned=0, findings=[], dependencies=[], certificates=[], runtimes=[])
     findings, certs = proj["findings"], proj["certificates"]
     proj["owners"] = ""
     for cand in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):   # advisory: record owners
         cpath = os.path.join(root, cand)
-        if os.path.islink(cpath) and not os.path.realpath(cpath).startswith(os.path.realpath(root) + os.sep):
-            continue                                       # never follow a link out of the project
+        if not os.path.realpath(cpath).startswith(os.path.realpath(root) + os.sep):
+            continue                                       # never follow a link (file or folder) out of the project
         try:
             with open(cpath, encoding="utf-8", errors="replace") as fh:
                 owners = sorted({o for ln in fh if not ln.lstrip().startswith("#") for o in re.findall(r"@[\w./-]+", ln)})
@@ -1285,7 +1330,8 @@ def scan_project(root: str, profile: str, args, openssl) -> dict:
         dirnames[:] = sorted(d for d in dirnames
                              if (d not in SKIP_DIRS and not d.startswith(".")) or d in KEEP_DOT_DIRS
                              if not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg"))
-                             if not is_report_dir(os.path.join(dirpath, d)))
+                             if not is_report_dir(os.path.join(dirpath, d))
+                             if os.path.join(dirpath, d) not in skip_dirs)       # another project's folder
         reldir = os.path.relpath(dirpath, root)
         if args.exclude and any(fnmatch.fnmatch(os.path.join(reldir, ""), pat) or fnmatch.fnmatch(reldir, pat)
                                 for pat in args.exclude):
@@ -1298,6 +1344,8 @@ def scan_project(root: str, profile: str, args, openssl) -> dict:
                 continue
             if os.path.islink(full) and not os.path.realpath(full).startswith(real_root + os.sep):
                 continue                                  # never follow a link out of the project
+            if is_own_output(full, fn, getattr(args, "own_outputs", set())):
+                continue                                  # scanning our own results would change the next result
             if tracked is not None and rel not in tracked:
                 if getattr(args, "tracked_only", False):
                     continue
@@ -1322,7 +1370,7 @@ def scan_project(root: str, profile: str, args, openssl) -> dict:
                     key = pkg if pkg in known else pkg.lower() if pkg.lower() in known else None
                     if key:
                         sev, note = known[key]
-                        proj["dependencies"].append(dict(ecosystem=eco, package=pkg, version=redact(str(ver), maxlen=80), file=rel,
+                        proj["dependencies"].append(dict(ecosystem=eco, package=pkg, version=clean_version(ver), file=rel,
                                                          severity=sev, note=note))
                 for k, v in rt.items():
                     proj["runtimes"].append(dict(kind=k, value=v, file=rel))
@@ -1397,7 +1445,7 @@ def scan_project(root: str, profile: str, args, openssl) -> dict:
             scan_text_lines(lines, rel, scan_kind, profile, findings, envlike)
             if "-----BEGIN CERTIFICATE-----" in text:
                 scan_cert_blocks(text, rel, profile, openssl, certs)
-            if fn.lower().startswith("dockerfile") or fn.lower().endswith(".dockerfile"):
+            if fn.lower().startswith(("dockerfile", "containerfile")) or fn.lower().endswith((".dockerfile", ".containerfile")):
                 stages = set()   # names from "FROM image AS name": later "FROM name" lines are not images
                 for ln in lines:
                     m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", ln, re.I)
@@ -1508,12 +1556,16 @@ def discover(root: str, max_depth: int) -> list[str]:
             if any(file_kind(fn) not in (None, "doc") for fn in filenames):
                 found.append(p)
                 break
-    try:
-        loose = any(file_kind(n) not in (None, "doc") for n in children if os.path.isfile(os.path.join(root, n)))
-    except OSError:
-        loose = False
-    if loose and not found:
-        return [root]            # code directly in the root and no sub-projects: scan the root as one project
+    # Files that sit outside every discovered project (loose files in the root, or in a folder between the root
+    # and a project) must not vanish from the scan: the root becomes one more project that covers the remainder.
+    inside = set(found)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+                       and os.path.join(dirpath, d) not in inside and not is_report_dir(os.path.join(dirpath, d))
+                       and not os.path.islink(os.path.join(dirpath, d))]
+        if any(file_kind(fn) not in (None, "doc") for fn in filenames):
+            found.append(root)
+            break
     return sorted(found)
 
 
@@ -1616,7 +1668,7 @@ def render_md(report: dict, max_groups: int) -> str:
 def unique_rels(roots: list) -> list:
     """Give projects distinct names (add parent folders until they differ) and a stable order."""
     out, depth = list(roots), 1
-    while depth < 6:
+    while depth < 64:
         names = [rel for _, rel in out]
         dup = {n for n in names if names.count(n) > 1}
         if not dup:
@@ -1640,7 +1692,8 @@ def main(argv=None):
     ap.add_argument("--max-groups", type=int, default=25, help="finding groups per project in Markdown")
     ap.add_argument("--openssl", help="path to openssl CLI (default: auto)")
     ap.add_argument("--tracked-only", action="store_true",
-                    help="scan only files that are part of the git check-in (ignores untracked and git-ignored files such as .env)")
+                    help="scan only files that are part of the git check-in (ignores untracked and git-ignored files such as "
+                         ".env). Contents are read from the working copy: commit or stash changes first for an exact check-in result")
     ap.add_argument("--as-of", metavar="YYYY-MM-DD",
                     help="judge runtime end-of-life as of this date (default: today); pin it for a byte-identical re-run later")
     ap.add_argument("--fail-on", choices=["critical", "high", "medium"],
@@ -1649,6 +1702,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     global AS_OF
+    if args.as_of:
+        try:
+            if _dt.date.fromisoformat(args.as_of).isoformat() != args.as_of:
+                raise ValueError
+        except ValueError:
+            print(f"error: --as-of must be a real date written as YYYY-MM-DD, not {args.as_of!r}", file=sys.stderr)
+            return 2
+    args.own_outputs = {os.path.abspath(os.path.expanduser(x)) for x in (args.json, args.md) if x}
     AS_OF = args.as_of or None
     pqc_common.AS_OF = AS_OF
     openssl = find_openssl(args.openssl)
@@ -1673,11 +1734,13 @@ def main(argv=None):
     for i, (d, rel) in enumerate(roots, 1):
         if not args.quiet:
             print(f"[{i}/{len(roots)}] {rel}", file=sys.stderr)
-        proj = scan_project(d, args.profile, args, openssl)
+        nested = {x for x, _ in roots if x != d and x.startswith(d + os.sep)}   # scanned as projects of their own
+        proj = scan_project(d, args.profile, args, openssl, skip_dirs=nested)
         proj["rel"] = rel
         projects.append(proj)
     report = dict(tool="pqc-readiness/crypto_scan", version=VERSION, profile=args.profile,
-                  generated=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"), as_of=AS_OF, openssl=openssl, projects=projects)
+                  generated=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"), as_of=AS_OF,
+                  scan_date=_dt.date.today().isoformat(), openssl=openssl, projects=projects)
     for out_path in (args.json, args.md):
         if out_path:
             os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -1697,6 +1760,9 @@ def main(argv=None):
                 tot[s] += p["summary"][s]
         print(f"Scanned {len(projects)} project(s): " + ", ".join(f"{tot[s]} {s}" for s in SEVERITIES),
               file=sys.stderr)
+    if args.fail_on and not sum(p["files_scanned"] for p in projects):
+        print("error: no files were read, so the check cannot pass or fail (wrong folder, or everything excluded?)", file=sys.stderr)
+        return 2
     if args.fail_on:
         limit = RANK[args.fail_on]
         bad = sum(p["summary"][s] for p in projects for s in SEVERITIES if RANK[s] <= limit)

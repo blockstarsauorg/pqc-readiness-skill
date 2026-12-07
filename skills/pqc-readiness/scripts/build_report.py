@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The pqc-readiness-skill Authors
 """Build the PQC readiness report (HTML and Markdown) from scan results.
 
 The report is generated, not hand-written, so the same inputs always give the same report:
@@ -33,7 +35,7 @@ import os
 import re
 import sys
 
-TOOL_VERSION = "1.7.0"
+TOOL_VERSION = "1.8.0"
 SEVERITIES = ["critical", "high", "medium", "low", "info", "ok"]
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info", "ok": "Good"}
@@ -192,7 +194,7 @@ def classify(f: dict) -> str:
         return "tls_groups"
     if rule in ("cfg-ciphers", "cfg-dhparam"):
         return "tls_ciphers"
-    if rule == "tls-no-verify":
+    if rule in ("tls-no-verify", "db-tls-noverify"):
         return "tls_verify"
     if rule in ("cfg-ssh-kex", "cfg-ssh-cipher", "cfg-ssh-mac"):
         return "ssh"
@@ -312,7 +314,7 @@ ADVISORY = [
     (3, "Verify RSA-3072 or P-384 as the base size for roots when updating infrastructure.", ("checks", ["ca_certs"])),
     (4, "Review all X.509 certificates, CAs, trust chains, ICAM identities and other credentials.", ("checks", ["certs", "ca_certs", "identity", "ssh_keys", "key_material"])),
     (4, "Replace or reissue certificates that rely on deprecated algorithms.", ("checks", ["certs"])),
-    (4, "Re-sign software, firmware and update packages with the new algorithms.", ("checks", ["code_signing"])),
+    (4, "Re-sign software, firmware and update packages with the new algorithms.", ("checks", ["code_signing"], "act")),
     (4, "Install vendor updates so systems recognise future updates signed with new certificates.", ("guide", "People do this; see the skill's signing guidance.")),
     (4, "Update configurations to remove references to old certificate chains or trust anchors.", ("guide", "People do this; the Certificates check lists certificate references found in configuration.")),
     (4, "Track which teams own each certificate or signing process.", ("context", "asset_owners", "Certificate and signing owners")),
@@ -321,7 +323,7 @@ ADVISORY = [
     (5, "Where no update exists, contact the vendor to assess PQC readiness.", ("guide", "People do this; the skill provides the vendor questions.")),
     (5, "Prioritise widely deployed products, internet-facing systems and shared infrastructure.", ("context", "priority_systems", "Priority systems")),
     (5, "Apply updates in a test environment before production.", ("guide", "People do this.")),
-    (5, "After upgrading, use the approved profile exclusively; do not leave non-PQC defaults.", ("checks", ["tls_groups", "live_servers", "live_outbound"])),
+    (5, "After upgrading, use the approved profile exclusively; do not leave non-PQC defaults.", ("checks", ["tls_groups", "live_servers", "live_outbound"], "live")),
     (5, "Record products that cannot be upgraded as a risk and escalate them to the mitigation plan.", ("context", "mitigation", "Mitigation plan")),
     (6, "Identify the systems that cannot currently be configured or upgraded.", ("context", "mitigation", "Mitigation plan")),
     (6, "Write a mitigation plan: product, affected algorithm, mission criticality, proposed path forward.", ("context", "mitigation", "Mitigation plan")),
@@ -339,9 +341,11 @@ _NEGATIVE = re.compile(r"(?i)^\s*(?:none|no\b|not\b|n/?a\b|tbd|unknown|todo|pend
 
 def context_state(context: dict, key: str, pname: str):
     """('recorded' | 'open' | 'missing', text) for one context key. A value that says "not deployed" is not done."""
-    if key in (context.get("confirmed_none") or []):
-        return "recorded", "none; confirmed by the owner"
-    value = context.get(key)
+    for entry in context.get("confirmed_none") or []:
+        if entry == key or (isinstance(entry, dict) and entry.get("key") == key
+                            and (not entry.get("project") or entry["project"] == pname)):
+            return "recorded", "none; confirmed by the owner"
+    value = scoped(context.get(key), pname)
     if isinstance(value, list):
         entries = [e for e in for_project(value, pname) if isinstance(e, dict)
                    and any(str(v).strip() for k, v in e.items() if k != "project")]
@@ -351,7 +355,7 @@ def context_state(context: dict, key: str, pname: str):
     return "missing", ""
 
 
-def advisory_rows(checks: list[dict], context: dict, profile: str, pname: str) -> list[dict]:
+def advisory_rows(checks: list[dict], context: dict, profile: str, pname: str, no_files: bool = False) -> list[dict]:
     """One row per advisory statement: a reference, a status word and where the evidence is."""
     by_key = {c["key"]: c for c in checks}
     number = {c["key"]: i for i, c in enumerate(checks, 1)}
@@ -366,11 +370,23 @@ def advisory_rows(checks: list[dict], context: dict, profile: str, pname: str) -
             ran = [c for c in mapped if c["status"] != "notrun"]
             nums = ", ".join(str(number[c["key"]]) for c in mapped)
             where = f"Checklist {nums}"
-            if not ran:
+            need = how[2] if len(how) > 2 else ""
+            live_ran = [c for c in ran if c["key"] in ("live_servers", "live_outbound")]
+            empty = [c for c in ran if c["status"] == "clear" and (EMPTY.get(c["key"]) == "N/A" or no_files)]
+            worst_status = min((c["status"] for c in ran), key=_STATUS_ORDER.index) if ran else "notrun"
+            if worst_status in ("action", "plan"):
+                word = "Open"
+            elif not ran or (need == "live" and not live_ran):
+                # this statement is about deployed behaviour: the repository alone cannot answer it
                 word = "Not run"
+                where += " (live check not run)" if ran else ""
+            elif len(empty) == len(ran):
+                word, where = "N/A", where + " (nothing of this kind found to check)"
+            elif need == "act":
+                # the check lists what exists; it cannot see whether people carried the step out
+                word, where = "Manual", where + " lists what exists; the step itself is not verified"
             else:
-                worst_status = min((c["status"] for c in ran), key=_STATUS_ORDER.index)
-                word = "Open" if worst_status in ("action", "plan") else "Checked"
+                word = "Checked"
                 if len(ran) < len(mapped):
                     where += " (live check not run)"
         elif kind == "context":
@@ -384,10 +400,11 @@ def advisory_rows(checks: list[dict], context: dict, profile: str, pname: str) -
             where = "Applied as the rules" if profile == "cnsa2" else "Reference only (commercial profile)"
         else:
             word, where = "Manual", "Not recorded"
-        if evidence.get(ref):                           # the owner supplied evidence for this statement
-            where = str(evidence[ref])
+        supplied = scoped(evidence.get(ref), pname)
+        if supplied:                                    # the owner supplied evidence for this statement
+            where = str(supplied)
             if word in ("Manual", "Input needed"):
-                word = "Recorded"
+                word = "Open" if _NEGATIVE.match(where) else "Recorded"   # "not tested" is not evidence of completion
         rows.append(dict(step=step, ref=ref, ask=ask, word=word, where=where))
     return rows
 
@@ -398,6 +415,12 @@ def unify(project: dict) -> list[dict]:
     for c in project.get("certificates", []):
         what = c.get("subject_cn") or "certificate"
         detail = ", ".join(x for x in (c.get("key"), c.get("signature")) if x)
+        if c.get("bundle"):
+            # name what is wrong inside the bundle: the reader cannot act on "(bundle)" alone
+            what = f"Certificate bundle ({c.get('count', '?')} certificates)"
+            detail = c.get("attention", "")
+        elif detail and c.get("issuer_cn") and not c.get("self_signed"):
+            detail += f", issued by {c['issuer_cn']}"
         expires = f" Expires {c['not_after']}." if c.get("not_after") else ""
         is_ca_item = (c.get("is_ca") and not c.get("bundle")) or bool(c.get("weak_cas"))
         items.append(dict(rule="ca-certificate" if is_ca_item else "certificate",
@@ -462,6 +485,24 @@ def status_of(groups: list[dict]) -> str:
     return "note"
 
 
+def live_fixkey(r: dict, f: dict):
+    """Which guidance fits one live finding: chosen by what failed, not by where it was seen."""
+    if r.get("type") == "ssh":
+        return "ssh"
+    w = f.get("what", "").lower()
+    if w.startswith(("leaf cert", "certificate verification")):
+        return "certs"
+    if w.startswith(("root cert", "intermediate cert")):
+        return "ca_certs"
+    if any(x in w for x in ("tls 1.0", "tls 1.1", "sslv3", "tls 1.3 not supported")):
+        return "tls_version"
+    if "cipher" in w or "suite" in w or "key transport" in w:
+        return "tls_ciphers"
+    if "group" in w:
+        return "tls_groups"
+    return None
+
+
 def live_items(probe: list | None, outbound: list | None, profile: str = "commercial"):
     """Live results as finding-shaped items.
 
@@ -472,10 +513,9 @@ def live_items(probe: list | None, outbound: list | None, profile: str = "commer
     if probe is not None:
         items = []
         for r in sorted(probe, key=lambda r: r.get("target", "")):
-            fixkey = "ssh" if r.get("type") == "ssh" else None
             for f in r.get("findings", []):
                 items.append(dict(rule="probe", family="probe", purpose="live", severity=f["severity"], step=f.get("action"),
-                                  fixkey=fixkey, algorithm=f"{r['target']}: {f['what']}", hint=f.get("note", ""),
+                                  fixkey=live_fixkey(r, f), algorithm=f"{r['target']}: {f['what']}", hint=f.get("note", ""),
                                   file="", line=None))
         if any(i["severity"] != "info" for i in items):
             servers = items
@@ -493,9 +533,22 @@ def live_items(probe: list | None, outbound: list | None, profile: str = "commer
                 verdict = r.get("verdict", "error")
                 severity = sev.get(verdict, "info")
                 note = r.get("note") or ""
-                if profile == "cnsa2" and severity == "ok" and "1024" not in str(r.get("group", "")):
-                    severity = "low"                 # a PQ link, but not at the strict profile's parameter set
-                    note += " Not ML-KEM-1024, which the CNSA 2.0 profile requires."
+                grp, cipher = str(r.get("group", "")), str(r.get("cipher") or "")
+                if severity == "ok" and r.get("protocol") and r["protocol"] != "TLSv1.3":
+                    # a PQ group needs TLS 1.3: a result that says otherwise is not trusted
+                    severity = "high"
+                    note = f"Reported as {verdict}, but the connection used {r['protocol']}, which cannot carry a PQ group. " \
+                           "Run the outbound check again with the current version of this tool."
+                if profile == "cnsa2" and severity == "ok":
+                    if "1024" not in grp:
+                        severity = "low"             # a PQ link, but not at the strict profile's parameter set
+                        note += " Not ML-KEM-1024, which the CNSA 2.0 profile requires."
+                    elif not grp.upper().startswith("MLKEM"):
+                        severity = "low"             # the same answer the static scan gives for this group
+                        note += " Hybrid per RFC 10024; the CNSA 2.0 TLS profile itself selects pure ML-KEM-1024."
+                    if cipher and "AES_256_GCM" not in cipher.upper().replace("-", "_"):
+                        severity = "low"
+                        note += f" Cipher {cipher} is not TLS_AES_256_GCM_SHA384, the only suite the CNSA profile allows."
                 detail = ", ".join(str(r[k]) for k in ("protocol", "group") if r.get(k))
                 items.append(dict(rule="outbound", family="outbound", purpose="live", severity=severity,
                                   algorithm=f"{r.get('label', '?')}: {verdict}" + (f" ({detail})" if detail else ""),
@@ -536,7 +589,14 @@ def project_name(project: dict, context: dict, portfolio: bool) -> str:
 
 def for_project(entries, name: str) -> list:
     """Context entries apply to every project unless they carry a "project" key."""
-    return [e for e in (entries or []) if not e.get("project") or e["project"] == name]
+    return [e for e in (entries or []) if not isinstance(e, dict) or not e.get("project") or e["project"] == name]
+
+
+def scoped(value, name: str):
+    """A context value may be one text for every project, or {"project name": text, "*": text for the rest}."""
+    if isinstance(value, dict):
+        return value.get(name) or value.get("*") or ""
+    return value
 
 
 def build_project(project: dict, profile: str, context: dict, probe, outbound, portfolio: bool = False) -> dict:
@@ -555,6 +615,8 @@ def build_project(project: dict, profile: str, context: dict, probe, outbound, p
     servers, links, live_why = live_items(probe, outbound, profile)
     buckets: dict = {c["key"]: [] for c in CHECKS}
     for f in kept:
+        if f.get("rule", "").startswith("cfg-krb"):
+            f["fixkey"] = "kerberos"                  # shown under identity, but fixed in the Kerberos settings
         buckets[classify(f)].append(f)
     if servers is not None:
         buckets["live_servers"] = servers
@@ -649,7 +711,7 @@ def build_project(project: dict, profile: str, context: dict, probe, outbound, p
         files_scanned=project.get("files_scanned", 0), profile=profile, counts=counts,
         verdict=verdict_text(counts, servers is not None or links is not None),
         checks=checks, top=top, dismissed=sorted(dismissed, key=lambda d: (d["location"], d["title"])),
-        advisory=advisory_rows(checks, context, profile, pname),
+        advisory=advisory_rows(checks, context, profile, pname, no_files=not project.get("files_scanned", 0)),
     ))
 
 
@@ -663,6 +725,11 @@ def build_model(scan: dict, probe, outbound, context: dict) -> dict:
                  as_of=scan.get("as_of"), context={k: context[k] for k in sorted(context)}, projects=built)
     canon = json.dumps(model, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     model["report_id"] = hashlib.sha256(canon.encode()).hexdigest()[:12]
+    # The day the scan ran is shown, but it is not part of the Report ID: the ID identifies the content
+    # (findings, context, tool version), so the same check-in keeps the same ID from one day to the next.
+    model["scan_date"] = scan.get("scan_date") or str(scan.get("generated") or "")[:10]     # older scans: "generated"
+    days = sorted({str(r.get("checked_on")) for r in (probe or []) if isinstance(r, dict) and r.get("checked_on")})
+    model["probe_dates"] = days
     return model
 
 
@@ -729,14 +796,16 @@ FIX = {
     "app_kex": "Replace with a hybrid ML-KEM scheme from a maintained library.",
     "legacy": "Use AES-256-GCM and SHA-384. Keep MD5/SHA-1 for non-security uses only.",
     "pqc": "Move to the profile's parameter set (ML-KEM-1024, ML-DSA-87), or to the final standard.",
+    "kerberos": "Set allow_weak_crypto = false. Allow only AES-256 encryption types.",
 }
 # What to do when a check finds something: a few plain steps, then how to confirm it worked.
 # Fixed text, so the same problem always gets the same guidance.
 GUIDE = {
     "plaintext": (["Change the address to its secure form: http to https, redis to rediss, amqp to amqps, ldap to ldaps. For MongoDB add tls=true.",
+                   "Databases (PostgreSQL, MySQL, SQL Server): switch TLS on in the driver setting, for example sslmode=verify-full or Encrypt=true.",
                    "Make the same change wherever the address is set: .env files and the hosting provider's settings.",
                    "Change any password or key that was sent over the unencrypted link."],
-                  "Scan again. On the server, run the outbound check on that address."),
+                  "Scan again. For web, cache and queue addresses, run the outbound check on the server. For a database, confirm the driver's TLS setting; the outbound check does not test databases."),
     "tls_version": (["In the file shown, allow only TLS 1.2 and TLS 1.3. In nginx: ssl_protocols TLSv1.2 TLSv1.3;",
                      "In code, set the minimum version to TLS 1.2 and do not cap the maximum below TLS 1.3.",
                      "Reload or redeploy the server."],
@@ -755,7 +824,7 @@ GUIDE = {
     "ssh": (["Update OpenSSH to 9.9 or newer.",
              "In sshd_config, remove the KexAlgorithms line or put mlkem768x25519-sha256 first. Remove anything marked broken.",
              "Test with sshd -t, then restart the SSH service."],
-            "Run the probe on ssh://host. It should list a PQ hybrid key exchange."),
+            "Run the probe on ssh://host. It should list a PQ hybrid key exchange, and none of the ciphers, MACs or key exchanges named in the finding."),
     "vpn": (["Remove Diffie-Hellman groups 1, 2, 5, 22, 23 and 24 from the proposals.",
              "If the VPN software supports it, add an ML-KEM exchange. For WireGuard, add a PresharedKey to every peer.",
              "If it cannot be upgraded, add it to the mitigation plan and ask the vendor."],
@@ -780,10 +849,10 @@ GUIDE = {
                "Otherwise no change today. Record the issuer in the context file and switch when it offers post-quantum certificates.",
                "Turn on automatic renewal."],
               "Scan or probe again."),
-    "key_material": (["Treat the key as leaked: create a new one and replace it everywhere it is used.",
-                      "Delete the file from the repository and from its history.",
-                      "Keep keys in a secret manager or the hosting provider's secret settings.",
-                      "If it is only a test key, list it under dismissed in the context file with the reason."],
+    "key_material": (["First find out what the key is used for. A test or example key that protects nothing: list it under dismissed in the context file with the reason, and stop here.",
+                      "A real key: treat it as leaked. Create a new one, replace it everywhere it is used, and revoke the old key or its certificate.",
+                      "Only then delete the file from the repository and from its history.",
+                      "Keep keys in a secret manager or the hosting provider's secret settings."],
                      "Scan again."),
     "identity": (["SHA-1 or 'none': change the algorithm now.",
                   "Otherwise no code change today. Keep tokens short-lived and rotate the signing keys.",
@@ -802,7 +871,7 @@ GUIDE = {
     "runtimes": (["In the file shown, change the version to a supported release.",
                   "Build and run the tests.",
                   "Deploy to a test environment first, then to production."],
-                 "Scan again. On the server, check the TLS library version (Node: node -p process.versions.openssl; it needs 3.5 or newer)."),
+                 "Scan again. On the server, check the version. Node: node -p process.versions.openssl (needs 3.5 or newer). Python: python3 -c \"import ssl; print(ssl.OPENSSL_VERSION)\" (needs 3.5 or newer). Go: go version (needs 1.24 or newer)."),
     "images": (["Change the FROM line to a supported base image.",
                 "Rebuild and run the tests.",
                 "Deploy to a test environment first, then to production."],
@@ -811,33 +880,62 @@ GUIDE = {
                       "Update the others to their current versions.",
                       "Run the tests."],
                      "Scan again."),
-    "app_kex": (["Best: stop encrypting with RSA or ECDH in the application, and send the data over TLS instead.",
-                 "If the application must encrypt, use a maintained hybrid ML-KEM library. Do not write your own.",
+    "app_kex": (["First find out what the encryption protects. Data that is stored, or that must stay secret from the servers in between, needs application encryption: keep it.",
+                 "Where it must stay, move it to a maintained hybrid ML-KEM library. Do not write your own.",
+                 "Only where it protects data in transit between two of your own services and nothing else: remove it and rely on TLS.",
                  "Re-encrypt long-lived stored data once the new scheme is in place."],
                 "Scan again."),
     "legacy": (["Encryption (DES, 3DES, RC4, ECB mode): switch to AES-256-GCM.",
-                "Hashing for security (passwords, signatures, integrity): replace MD5 and SHA-1 with SHA-256 or stronger.",
+                "Passwords: use a password hash built for the job (Argon2id, scrypt, bcrypt or PBKDF2). A plain hash such as SHA-256 is not enough.",
+                "Signatures and integrity checks: replace MD5 and SHA-1 with SHA-256 or stronger.",
                 "MD5 or SHA-1 used only for a cache key or checksum is not a risk: list it under dismissed in the context file with the reason."],
                "Scan again."),
     "pqc": (["Pre-standard Kyber or Dilithium: update the library and switch to ML-KEM or ML-DSA.",
              "Strict profile: use ML-KEM-1024 and ML-DSA-87."],
             "Scan again."),
+    "kerberos": (["In krb5.conf and the KDC settings, set allow_weak_crypto = false.",
+                  "Allow only AES-256 encryption types (aes256-cts-hmac-sha384-192, aes256-cts-hmac-sha1-96). Remove DES, 3DES and RC4.",
+                  "Reset the passwords or keys of accounts that still hold only old-type keys, then restart the KDC."],
+                 "Scan again. On a client, run klist -e: every ticket should show an AES-256 type."),
 }
 
+
+# The strict profile needs different instructions where the general ones would break its rules.
+FIX_CNSA2 = {
+    "tls_groups": "Allow only MLKEM1024 (or SecP384r1MLKEM1024 where a hybrid is needed) with secp384r1 as the fallback.",
+    "tls_ciphers": "Allow only ECDHE with AES-256-GCM-SHA384 (TLS 1.3: TLS_AES_256_GCM_SHA384).",
+    "live_servers": "Enable TLS 1.3 with MLKEM1024 on the server or through its provider.",
+}
+GUIDE_CNSA2 = {
+    "tls_groups": (["List the groups explicitly. Do not rely on the library's default: it includes groups this profile does not allow.",
+                    "Put MLKEM1024 first. Where a hybrid is needed (RFC 10024), use SecP384r1MLKEM1024. Keep secp384r1 as the only classical fallback.",
+                    "Reload or redeploy the server."],
+                   "Run the probe with --profile cnsa2. MLKEM1024 or SecP384r1MLKEM1024 should appear, and no non-CNSA group."),
+    "tls_ciphers": (["Remove every suite named in the finding.",
+                     "Allow only ECDHE with AES-256-GCM-SHA384. For TLS 1.3, allow only TLS_AES_256_GCM_SHA384.",
+                     "Reload or redeploy the server."],
+                    "Run the probe with --profile cnsa2. No non-CNSA suite should be accepted."),
+}
+GUIDE_TITLE = {"kerberos": "Kerberos encryption types"}
 
 URGENT_FIX = "Replace now: broken or below minimum strength today."
 URGENT_CHECKS = ("signatures", "app_kex", "certs", "ca_certs", "identity", "ssh_keys", "ssh", "vpn")
 
 
-def fix_for(check: str, severity: str, title: str = "", fixkey: str | None = None) -> str:
+def fix_for(check: str, severity: str, title: str = "", fixkey: str | None = None, hint: str = "",
+            profile: str = "commercial") -> str:
     low = title.lower()
     if "rsa key-transport" in low or "rsa key transport accepted" in low:
         return "Remove RSA key-transport suites; keep ECDHE suites only."
-    if "expired" in low:
+    if re.search(r"\bexpired on \d", hint):             # the assessment's own words, never a name in the certificate
         return "Renew or remove the expired certificate."
     key = fixkey or check
+    if key == "kerberos":
+        return FIX["kerberos"]
     if severity == "critical" and key in URGENT_CHECKS:
         return URGENT_FIX
+    if profile == "cnsa2" and key in FIX_CNSA2:
+        return FIX_CNSA2[key]
     return FIX.get(key, "")
 
 
@@ -859,8 +957,10 @@ def finalize(p: dict) -> dict:
         key = c["key"]
         c["short"] = SHORT[key]
         c["result"] = EMPTY.get(key, "Pass") if c["status"] == "clear" else RESULT_WORD[c["status"]]
+        if c["status"] == "clear" and not p["files_scanned"] and not CHECK_BY_KEY[key].get("live"):
+            c["result"] = "N/A"                       # no file was read: "none found" would claim a check that did not happen
         if key == "coverage":
-            c["result"], c["detail"] = "Info", f"{p['files_scanned']} files"
+            c["result"], c["detail"] = "Info", f"{p['files_scanned']} file{'' if p['files_scanned'] == 1 else 's'}"
         elif key == "inventory":
             n = len(c.get("inventory") or [])
             c["result"], c["detail"] = "Info", f"{n} recorded"
@@ -872,7 +972,7 @@ def finalize(p: dict) -> dict:
         elif c["status"] == "notrun":
             c["detail"] = c.pop("notrun_detail", "live check not run")
         elif not c["groups"]:
-            c["detail"] = "none found" if c["result"] == "Pass" else "not present"
+            c["detail"] = "none found" if c["result"] == "Pass" else ("no files read" if not p["files_scanned"] else "not present")
         else:
             c["detail"] = _count_phrase(c["groups"])
         if key in ("coverage", "inventory", "named", "open_items"):
@@ -880,7 +980,7 @@ def finalize(p: dict) -> dict:
         for g in c["groups"]:
             if RANK[g["severity"]] <= RANK["low"]:
                 findings.append(dict(severity=g["severity"], step=g.get("step") or c["action"], check=key, title=g["title"],
-                                     locations=g["locations"], fix=fix_for(key, g["severity"], g["title"], g.get("fixkey")),
+                                     locations=g["locations"], fix=fix_for(key, g["severity"], g["title"], g.get("fixkey"), g.get("hint", ""), p["profile"]),
                                      guide_key=g.get("fixkey") or key))
     priority_systems = p.pop("_priority", None) or []
     for f in findings:
@@ -897,14 +997,18 @@ def finalize(p: dict) -> dict:
         if key not in GUIDE:
             continue
         if key not in seen:
-            steps, verify = GUIDE[key]
-            seen[key] = dict(problem=CHECK_BY_KEY[key]["title"], ids=[], steps=steps, verify=verify)
+            steps, verify = (GUIDE_CNSA2.get(key) if p["profile"] == "cnsa2" else None) or GUIDE[key]
+            title = GUIDE_TITLE.get(key) or CHECK_BY_KEY[key]["title"]
+            seen[key] = dict(problem=title, ids=[], steps=steps, verify=verify)
             guide.append(seen[key])
         seen[key]["ids"].append(f["id"])
     p["guide"] = guide
     scored = [c for c in p["checks"] if c["result"] in ("Pass", "Fail", "Review")]
     p["checks_passed"] = sum(1 for c in scored if c["result"] == "Pass")
     p["checks_scored"] = len(scored)
+    if not p["files_scanned"] and p["result"].startswith("NO ISSUES"):
+        p["result"] = "NOTHING CHECKED"
+        p["verdict"] = "No files were read, so the code checks did not run. Check the folder and the exclusions, then scan again."
     return p
 
 
@@ -929,6 +1033,7 @@ td.loc{min-width:150px}
 .result{font-size:17px;font-weight:700;margin:6px 0 8px}
 ol{margin:0;padding-left:18px}li{margin:0 0 3px}
 .bad{color:#9b1c1c;font-weight:700}
+.good{color:#1a7f37;font-weight:700}
 .warn{font-weight:700}
 .muted{color:#555}
 .scroll{overflow-x:auto}
@@ -948,6 +1053,8 @@ def word_html(word: str) -> str:
         return f'<span class="bad">{esc(word)}</span>'
     if word in ("Review", "Input needed", "Medium", "PLAN REQUIRED"):
         return f'<span class="warn">{esc(word)}</span>'
+    if word in ("Pass", "Checked", "NO ISSUES FOUND IN CHECKS RUN"):
+        return f'<span class="good">{esc(word)}</span>'
     return esc(word)
 
 
@@ -970,8 +1077,29 @@ GUIDE_NOTE = ("Fix Critical first, then High. To have your AI assistant make a c
               "for example: fix F-001. It changes nothing unless asked.")
 
 
-def ids_text(ids: list[str], limit: int = 8) -> str:
-    return ", ".join(ids[:limit]) + (f" (+{len(ids) - limit} more)" if len(ids) > limit else "")
+def ids_text(ids: list[str]) -> str:
+    """Every finding ID, with runs written as a range, so no finding is left without its guidance."""
+    runs: list[list[int]] = []
+    for n in sorted(int(i.split("-")[1]) for i in ids):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(f"F-{a:03d}" if a == b else f"F-{a:03d}{', ' if b == a + 1 else ' to '}F-{b:03d}" for a, b in runs)
+
+
+def reproduce_text(model: dict) -> str:
+    """How to get this exact report again, with every input that decides it."""
+    day = model.get("as_of") or model.get("scan_date") or ""
+    cmd = f"crypto_scan.py . --profile {model['profile']}" + (f" --as-of {day}" if day else "") + " --json pqc-readiness/scan.json"
+    return (f"At the same check-in run {cmd}, then build_report.py --scan pqc-readiness/scan.json with the same context "
+            f"file and the same live-check files. Same check-in, date, context, live results and tool version give "
+            f"Report ID {model['report_id']}. A later date can change the findings, because releases reach end of life "
+            f"and certificates expire.")
+
+
+def guide_note(p: dict) -> str:
+    return GUIDE_NOTE if p["findings_list"] else "No findings, so there is nothing to fix."
 
 
 def table(headers: list, rows: list) -> str:
@@ -987,10 +1115,12 @@ def table(headers: list, rows: list) -> str:
     return "".join(out)
 
 
-def ctx_rows(ctx: dict) -> list[tuple[str, str]]:
-    """The context block: always the same rows, in the same order."""
+def ctx_rows(ctx: dict, pname: str = "") -> list[tuple[str, str]]:
+    """The context block: always the same rows, in the same order. Only this project's entries are shown."""
+    ctx = {k: scoped(v, pname) if k != "evidence" else v for k, v in ctx.items()}
+
     def joined(key, fmt):
-        items = ctx.get(key) or []
+        items = [i for i in for_project(ctx.get(key) or [], pname) if isinstance(i, dict)]
         return "; ".join(fmt(i) for i in items) if items else ""
     return [
         ("Organisation", ctx.get("organization", "")),
@@ -1064,7 +1194,7 @@ def html_project(p: dict, ctx: dict) -> str:
         steps = "<ol>" + "".join(f"<li>{esc(x)}</li>" for x in g["steps"]) + "</ol>"
         rows.append(f'<tr><td>{esc(g["problem"])}</td><td>{esc(ids_text(g["ids"]))}</td><td>{steps}</td><td>{esc(g["verify"])}</td></tr>')
     out.append(table(["Problem", "Findings", "What to do", "Then check"], rows))
-    out.append(f'<p class="muted">{esc(GUIDE_NOTE)}</p>')
+    out.append(f'<p class="muted">{esc(guide_note(p))}</p>')
 
     out.append("<h2>4. Inventory</h2><h3>4.1 Algorithms by purpose</h3>")
     inv = next(ch for ch in p["checks"] if ch["key"] == "inventory").get("inventory") or []
@@ -1100,13 +1230,28 @@ def html_project(p: dict, ctx: dict) -> str:
     out.append("<h2>7. Context</h2>")
     out.append('<div class="scroll"><table>' + "".join(
         f'<tr><td class="k">{esc(k)}</td><td>{esc(v) if v else "<span class=muted>Not provided</span>"}</td></tr>'
-        for k, v in ctx_rows(ctx)) + "</table></div>")
+        for k, v in ctx_rows(ctx, p["name"])) + "</table></div>")
 
     out.append("<h2>8. Set aside after review</h2>")
     rows = [f'<tr><td>{esc(d["title"])}</td><td><code>{esc(d["location"])}</code></td><td>{esc(d["reason"])}</td></tr>'
             for d in p["dismissed"]]
     out.append(table(["Finding", "Location", "Reason"], rows))
     return "".join(out)
+
+
+def as_of_text(model: dict) -> str:
+    """The date used for end-of-life and certificate-expiry checks, always shown as a real date when known."""
+    if model.get("as_of"):
+        text = f"{model['as_of']} (fixed with --as-of)"
+    elif model.get("scan_date"):
+        text = f"{model['scan_date']} (date of scan)"
+    else:
+        text = "date of scan (not recorded by this scan)"
+    used = model.get("as_of") or model.get("scan_date")
+    other = [d for d in model.get("probe_dates") or [] if d != used]
+    if other:                                             # two clocks: say so, or the same certificate can look different
+        text += f". Live certificates were judged on {', '.join(other)}"
+    return text
 
 
 def report_title(model: dict) -> str:
@@ -1123,11 +1268,13 @@ LEGEND = ("Result: Pass = nothing wrong found. Fail = critical or high finding. 
           "Medium = signatures, certificates or runtimes to migrate. Low = minor gap. "
           "Requirement status: Checked = the listed checks ran and found nothing open. Open = findings exist, or it is recorded as not in place. "
           "Recorded = supplied by the owner in the context file, not verified by this tool. Input needed = nothing supplied. "
+          "N/A = nothing of this kind was found to check. "
           "Manual = a step people carry out; no evidence recorded. Built in = part of how the report works. Not run = no result.")
 LIMITS = ("Pattern-based scan of the repository only. Deployed settings, secrets and systems outside the repository need the "
           "live checks or their owners' input. The probe does not test IPsec/IKE; the outbound check covers Node and Python "
           "runtimes and uses default TLS settings. A check that could not complete is shown as Not run or Info, never as Pass. "
-          "Readiness assessment, not a compliance certification.")
+          "Readiness assessment, not a compliance certification or legal advice. Produced by open-source software "
+          "provided as is, without warranty; confirm each result before acting on it.")
 
 
 def render_html(model: dict) -> str:
@@ -1140,7 +1287,7 @@ def render_html(model: dict) -> str:
            f'<tr><td class="k">Report ID</td><td>{model["report_id"]}</td></tr>',
            f'<tr><td class="k">Profile</td><td>{esc(profile_name(model))}</td></tr>',
            f'<tr><td class="k">Tool version</td><td>{esc(model["tool_version"])}</td></tr>',
-           f'<tr><td class="k">End-of-life judged as of</td><td>{esc(model["as_of"] or "date of scan")}</td></tr></table></div>']
+           f'<tr><td class="k">End-of-life judged as of</td><td>{esc(as_of_text(model))}</td></tr></table></div>']
     if len(projects) > 1:
         out.append("<h2>Projects</h2>")
         rows = []
@@ -1155,8 +1302,7 @@ def render_html(model: dict) -> str:
     else:
         out.append(html_project(projects[0], ctx))
     out.append(f"<footer><p><b>Legend.</b> {esc(LEGEND)}</p><p><b>Limits.</b> {esc(LIMITS)}</p>"
-               f"<p><b>Reproduce.</b> crypto_scan.py . --json scan.json, then build_report.py --scan scan.json --context context.json. "
-               f"Same check-in, context and tool version give Report ID {model['report_id']}.</p></footer></main></body></html>")
+               f"<p><b>Reproduce.</b> {esc(reproduce_text(model))}</p></footer></main></body></html>")
     return "".join(out) + "\n"
 
 
@@ -1199,7 +1345,7 @@ def md_project(p: dict, ctx: dict, h: str) -> list[str]:
     L += md_table(["Problem", "Findings", "What to do", "Then check"],
                   [[g["problem"], ids_text(g["ids"]), " ".join(f"{i}. {x}" for i, x in enumerate(g["steps"], 1)), g["verify"]]
                    for g in p["guide"]])
-    L += [GUIDE_NOTE, ""]
+    L += [guide_note(p), ""]
     L += [f"{h} 4. Inventory", "", f"{h}# 4.1 Algorithms by purpose", ""]
     inv = next(ch for ch in p["checks"] if ch["key"] == "inventory").get("inventory") or []
     L += md_table(["Purpose", "Algorithm or setting", "Places", "Files"],
@@ -1218,7 +1364,7 @@ def md_project(p: dict, ctx: dict, h: str) -> list[str]:
     L += [f"{h} 6. Advisory requirements", ""]
     L += md_table(["Ref", "Requirement", "Status", "Evidence"], [[r["ref"], r["ask"], r["word"], r["where"]] for r in p["advisory"]])
     L += [f"{h} 7. Context", ""]
-    L += md_table(["Field", "Value"], [[k, v or "Not provided"] for k, v in ctx_rows(ctx)])
+    L += md_table(["Field", "Value"], [[k, v or "Not provided"] for k, v in ctx_rows(ctx, p["name"])])
     L += [f"{h} 8. Set aside after review", ""]
     L += md_table(["Finding", "Location", "Reason"], [[d["title"], d["location"], d["reason"]] for d in p["dismissed"]])
     return L
@@ -1230,7 +1376,7 @@ def render_md(model: dict) -> str:
          "Reference: NSA Cybersecurity Advisory PP-26-4956, \"Immediate Actions to Push Toward Post-Quantum\", December 2026", ""]
     L += md_table(["Field", "Value"], [["Report ID", model["report_id"]], ["Profile", profile_name(model)],
                                      ["Tool version", model["tool_version"]],
-                                     ["End-of-life judged as of", model["as_of"] or "date of scan"]])
+                                     ["End-of-life judged as of", as_of_text(model)]])
     if len(projects) > 1:
         L += ["## Projects", ""]
         L += md_table(["Project", "Check-in", "Result", "Critical", "High", "Medium", "Checks passed"],
@@ -1241,7 +1387,7 @@ def render_md(model: dict) -> str:
             L += [f"## {p['name']}", ""] + md_project(p, ctx, "###")
     else:
         L += md_project(projects[0], ctx, "##")
-    L += ["---", "", f"**Legend.** {LEGEND}", "", f"**Limits.** {LIMITS}", ""]
+    L += ["---", "", f"**Legend.** {LEGEND}", "", f"**Limits.** {LIMITS}", "", f"**Reproduce.** {reproduce_text(model)}", ""]
     return "\n".join(L).rstrip() + "\n"
 
 

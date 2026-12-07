@@ -11,6 +11,58 @@ skill maps every statement in the advisory to how the skill handles it.
 > This is an independent project. It is not affiliated with or endorsed by the NSA. It produces a
 > readiness assessment, not a compliance certification.
 
+## Quick start
+
+**1. Install.** Run one command in a terminal (macOS or Linux, with Python 3.9+ and git).
+
+Claude Code:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/blockstarsauorg/pqc-readiness-skill/main/install.sh | bash
+```
+
+OpenAI Codex CLI or Gemini CLI:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/blockstarsauorg/pqc-readiness-skill/main/install.sh | bash -s -- --target agents
+```
+
+**2. Open your project** in the AI tool and start a new session.
+
+**3. Ask:**
+
+> Check this project for post-quantum readiness.
+
+The report is written to `pqc-readiness/PQC_READINESS_REPORT.html` in your project. Nothing in your
+project is changed unless you ask for a fix.
+
+To update later, run the same install command with `--force` added (`| bash -s -- --force`).
+Other ways to install are under [More install options](#more-install-options).
+
+## What to ask
+
+Ask in plain words. These are examples, not exact commands.
+
+| You want to | Say |
+|---|---|
+| Check one project | "Check this project for post-quantum readiness." |
+| Check many projects | "Check every project under ~/code for post-quantum readiness." |
+| Check a live web server | "Probe api.example.com for post-quantum readiness." |
+| Check an SSH server | "Probe ssh://bastion.example.com for post-quantum readiness." |
+| Check the services your app calls | "Check the outbound links of this app: DATABASE_URL and REDIS_URL." |
+| Use the strict government rules | "Use the CNSA 2.0 profile." |
+| Check only what is committed | "Check only the committed files." |
+| Understand a finding | "Explain finding F-003 and why it matters." |
+| Know where to start | "What should I fix first?" |
+| Fix a finding | "Fix F-003." |
+| Set aside a false alarm | "F-012 is a test key. Set it aside with that reason." |
+| Answer what the scan cannot see | "Ask me the questions marked Input needed." |
+| Check again after a fix | "Scan again and rebuild the report." |
+| Share the result | "Open the report." |
+
+Finding numbers such as F-003 come from section 3 of the report. Probe only servers you own or have
+written permission to test.
+
 ## Why this matters
 
 Someone can record your encrypted traffic today and decrypt it later, once a large quantum
@@ -70,9 +122,10 @@ Two profiles are available:
 - The `openssl` command, optional, for certificate details
 - macOS or Linux
 
-## Install
+## More install options
 
-Clone the repository, then install for the tool you use:
+The quick start above is enough for most people. To install from a copy of the repository instead, clone it, then
+install for the tool you use:
 
 ```bash
 git clone https://github.com/blockstarsauorg/pqc-readiness-skill.git
@@ -133,15 +186,10 @@ For any post-quantum cryptography or PQC readiness task, read
 The result does not depend on which AI model runs the skill: the scanner, the probes and the report
 are all produced by scripts. The model reviews findings and asks you questions.
 
-## Use
+## How it works
 
-Open your AI coding tool in the project you want to check and ask in plain words. In Claude Code
-you can also type `/pqc-readiness`.
-
-- "Check this project for post-quantum readiness."
-- "Run pqc-readiness on every project under ~/code. The `vendor-fork` repo is third-party, keep it out of the fix plan."
-- "Probe api.example.com and ssh://bastion.example.com for PQC readiness."
-- "Use the CNSA 2.0 profile."
+Open your AI coding tool in the project you want to check and ask in plain words (see
+[What to ask](#what-to-ask)). In Claude Code you can also type `/pqc-readiness`.
 
 The agent runs the scanner, reads the flagged code to confirm what is real, asks you what it cannot
 detect (owners, which systems are critical, how long data must stay secret, VPN / Wi-Fi / identity
